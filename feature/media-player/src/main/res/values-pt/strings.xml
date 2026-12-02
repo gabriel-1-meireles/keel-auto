@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_library_root_title">Keel Mídia</string>
+    <string name="media_category_favorites">Favoritos</string>
+    <string name="media_category_iptv">IPTV e Streams</string>
+    <string name="media_category_local">Mídia Local</string>
+    <string name="media_error_invalid_uri">URI de mídia inválida ou não suportada</string>
+    <string name="media_error_playback_failed">Falha na reprodução de mídia</string>
+    <string name="media_error_http_509">Limite de ligações do servidor IPTV atingido (HTTP 509). Aguarde alguns segundos e tente novamente.</string>
+    <string name="media_error_http_status">Erro HTTP %1$d ao abrir o canal</string>
+    <string name="media_error_cleartext_blocked">Ligação HTTP bloqueada pela política de rede</string>
+    <string name="media_error_unsupported_stream">Formato de stream não suportado ou URL inválido</string>
+    <string name="media_error_ssl">Erro de certificado SSL/TLS no servidor</string>
+    <string name="media_error_unreachable">Servidor inacessível ou tempo esgotado</string>
+    <string name="media_error_local_not_found">Ficheiro local não encontrado ou movido</string>
+    <string name="media_error_local_no_permission">Sem permissão para ler o ficheiro local</string>
+    <string name="media_error_local_unsupported">Formato de ficheiro local não suportado</string>
+    <string name="media_error_local_decode_failed">Falha ao descodificar o vídeo local</string>
+</resources>

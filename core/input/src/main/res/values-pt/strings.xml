@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Permite ao Keel Auto converter toques e rolagens da tela do Android Auto em gestos no telefone.</string>
+</resources>

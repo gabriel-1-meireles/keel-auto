@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mirroring_notif_channel_name">Espelhamento de tela</string>
+    <string name="mirroring_notif_channel_desc">Notificação persistente durante a captura de tela para o Android Auto</string>
+    <string name="mirroring_notif_title">Keel Auto ativo</string>
+    <string name="mirroring_notif_body">Espelhamento de tela em execução</string>
+    <string name="mirroring_notif_body_privacy">Privacidade ativa — imagem oculta no ecrã do carro</string>
+    <string name="mirroring_notif_action_stop">Parar</string>
+    <string name="mirroring_notif_action_privacy_hide">Ocultar ecrã</string>
+    <string name="mirroring_notif_action_privacy_show">Mostrar ecrã</string>
+    <string name="mirroring_notif_action_dimmer">Atenuar ecrã</string>
+    <string name="mirroring_consent_channel_name">Permissão de espelhamento</string>
+    <string name="mirroring_consent_channel_desc">Solicitações para iniciar a captura de tela no telefone</string>
+    <string name="mirroring_consent_notif_title">Confirmar espelhamento</string>
+    <string name="mirroring_consent_notif_body">Toque para autorizar a captura de tela para o Android Auto.</string>
+    <string name="mirroring_consent_notif_action">Permitir</string>
+    <string name="mirroring_error_projection_unavailable">Captura de tela indisponível neste dispositivo.</string>
+    <string name="mirroring_error_surface_unavailable">Superfície de vídeo ainda não está pronta.</string>
+</resources>

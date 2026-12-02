@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_title">Keel Auto</string>
+    <string name="launcher_subtitle">Modo Desenvolvedor Android Auto</string>
+    <string name="launcher_search_hint">Pesquisar aplicativos…</string>
+    <string name="launcher_force_landscape">Forçar Landscape</string>
+    <string name="launcher_floating_dock">Barra Flutuante</string>
+    <string name="launcher_dim_screen">Modo OLED</string>
+    <string name="launcher_dim_wake_title">Modo Economia OLED</string>
+    <string name="launcher_dim_wake_hint">Toque em qualquer lugar para acordar</string>
+    <string name="launcher_loading">Carregando aplicativos…</string>
+    <string name="launcher_empty_title">Nenhum aplicativo encontrado</string>
+    <string name="launcher_empty_cta">Recarregar</string>
+    <string name="launcher_error_title">Falha ao carregar aplicativos</string>
+    <string name="launcher_error_retry">Tentar Novamente</string>
+    <string name="launcher_favorite_add">Adicionar aos favoritos</string>
+    <string name="launcher_favorite_remove">Remover dos favoritos</string>
+    <string name="launcher_profile_edit">Configurar perfil de exibição</string>
+    <string name="launcher_profile_title">Perfil de exibição</string>
+    <string name="launcher_profile_force_landscape">Forçar modo paisagem ao abrir</string>
+    <string name="launcher_profile_crop_system_bars">Recortar barras do sistema</string>
+    <string name="launcher_profile_dim_phone_screen">Dimmer global do telemóvel</string>
+    <string name="launcher_profile_night_filter">Filtro noturno</string>
+    <string name="launcher_profile_scale_mode">Modo de escala</string>
+    <string name="launcher_profile_scale_fit">FIT</string>
+    <string name="launcher_profile_scale_fill">FILL</string>
+    <string name="launcher_profile_scale_crop">CROP</string>
+    <string name="launcher_profile_fps_cap">Limite de FPS</string>
+    <string name="launcher_profile_fps_value">%1$d FPS</string>
+    <string name="launcher_profile_rotation">Rotação de vídeo</string>
+    <string name="launcher_profile_rotation_value">%1$d°</string>
+    <string name="launcher_profile_save">Guardar</string>
+    <string name="launcher_profile_cancel">Cancelar</string>
+    <string name="overlay_dock_collapse">Recolher</string>
+    <string name="overlay_dock_expand">Dock</string>
+    <string name="overlay_dock_back">Voltar</string>
+    <string name="overlay_dock_recents">Recentes</string>
+    <string name="overlay_dock_launcher">Launcher</string>
+    <string name="overlay_dock_rotate">Rodar</string>
+    <string name="overlay_dock_cursor">Cursor</string>
+    <string name="overlay_dock_dim">Escurecer</string>
+    <string name="overlay_dock_stop">Parar</string>
+    <string name="overlay_permission_required">Autorize a sobreposição de tela nas configurações</string>
+</resources>

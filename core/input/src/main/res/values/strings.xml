@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Allows Keel Auto to convert taps and scrolls from the Android Auto display into gestures on your phone.</string>
+</resources>

@@ -1,0 +1,49 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Keel Auto
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to improve Keel Auto? Remember that Keel Auto targets **100% FOSS dependencies**, **no Root / no Shizuku**, and **strictly parked-use** workflows.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "Screen Mirroring / OpenGL Pipeline"
+        - "Touch / Input Handling"
+        - "Built-in Web Browser"
+        - "Local Media Player / IPTV (BYO M3U/Xtream)"
+        - "Car Dashboard / NavigationTemplate UI"
+        - "Phone Companion UI"
+        - "Build / Packaging / F-Droid"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem does this solve, or what workflow would it improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working on the phone and/or car screen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional — any workarounds or alternative approaches you considered.
+    validations:
+      required: false

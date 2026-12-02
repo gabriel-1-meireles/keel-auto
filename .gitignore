@@ -1,0 +1,56 @@
+# Keel AI Harness — Ephemeral Runtime & Host Directories
+.gemini/
+.harness/sessions/
+.harness/active-waves/
+.harness/wave-lock.json
+.harness/fences/
+.harness/reviews/
+.harness/screenshots/
+.harness/dep-graph.json
+.cache/
+docs/tasks/active-task.md
+graphify-out/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Polyglot Build, Test & Dependency Caches
+node_modules/
+dist/
+build/
+.next/
+.nuxt/
+.svelte-kit/
+coverage/
+*.tsbuildinfo
+target/
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.testmondata
+
+# Android / Gradle
+local.properties
+.gradle/
+.kotlin/
+**/build/
+*.iml
+.idea/
+*.jks
+*.keystore
+releases/*.apk
+captures/
+.cxx/
+
+# OS
+.DS_Store
+
+# Added by keel-ai-harness
+.worktrees/
+.env.worktree

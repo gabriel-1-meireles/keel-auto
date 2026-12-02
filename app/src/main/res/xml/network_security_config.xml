@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- IPTV M3U/Xtream providers and live stream endpoints commonly serve plain HTTP streams. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

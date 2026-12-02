@@ -1,0 +1,277 @@
+package com.keel.auto.feature.browser
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Unit tests covering Wave 1-4 pure-JVM browser components: UA normalization, same-tab bridge,
+ * cookie-banner CSS, HTML5 media bridge, stream detector, Speed Dial HTML, multi-tab manager,
+ * per-site settings/allowlist codecs, bookmarks JSON codec, packaged AdBlock asset, and
+ * CarWebPresentation resilience contracts.
+ *
+ * @invariant INV-BRW-01 BrowserUrlValidator permits only http:// and https:// URLs.
+ * @invariant INV-BRW-03 CarWebPresentation disables file/content access and multiple windows.
+ */
+class BrowserProFeaturesTest {
+    @Test
+    fun mobileUserAgentNormalizerStripsWebViewMarkersWithoutBreakingChromeVersion() {
+        val raw =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36"
+        val normalized = BrowserUserAgentPolicy.normalizeMobileUserAgent(raw)
+        assertNotNull(normalized)
+        assertFalse(normalized!!.contains("; wv"))
+        assertFalse(normalized.contains("Version/4.0"))
+        assertTrue(normalized.contains("Chrome/131.0.0.0"))
+        assertTrue(normalized.contains("Mobile Safari/537.36"))
+        assertNull(BrowserUserAgentPolicy.normalizeMobileUserAgent("   "))
+    }
+
+    @Test
+    fun pageScriptsAndCookieBannerCssExposeSafePayloads() {
+        assertTrue(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS.contains("_blank"))
+        assertTrue(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS.contains("window.open"))
+        assertTrue(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS.contains("'https:'"))
+        assertTrue(BrowserCookieBannerCss.CSS_RULES.contains("#onetrust-consent-sdk"))
+        assertTrue(BrowserCookieBannerCss.CSS_RULES.contains("overflow:auto!important"))
+        assertTrue(BrowserCookieBannerCss.INJECT_JS.contains("__keel_cookie_banner_crusher"))
+        assertTrue(BrowserCookieBannerCss.REMOVE_JS.contains("__keel_cookie_banner_crusher"))
+    }
+
+    @Test
+    fun webMediaBridgeBuildsTransportScriptsAndParsesMediaStateJson() {
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Play).contains("m.play()"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Pause).contains("el.pause()"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.TogglePlayPause).contains("m.paused"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.SeekBySeconds(15)).contains("15"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.SeekBySeconds(9999)).contains("300"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.SetVolume(0.25f)).contains("0.25"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.SetVolume(5f)).contains("1.00"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Next).contains(".ytp-next-button"))
+        assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Previous).contains(".ytp-prev-button"))
+
+        val parsed =
+            WebMediaBridge.parseMediaStateResult(
+                "{\"hasMedia\":true,\"isPlaying\":true,\"title\":\"Live Mix\"," +
+                    "\"durationMs\":180000,\"positionMs\":42000}"
+            )
+        assertEquals(BrowserWebMediaState(true, true, "Live Mix", 180_000L, 42_000L), parsed)
+
+        val quoted =
+            WebMediaBridge.parseMediaStateResult(
+                "\"{\\\"hasMedia\\\":true,\\\"isPlaying\\\":false,\\\"title\\\":\\\"Clip\\\"," +
+                    "\\\"durationMs\\\":-1,\\\"positionMs\\\":0}\""
+            )
+        assertEquals(BrowserWebMediaState(true, false, "Clip", -1L, 0L), quoted)
+        assertNull(WebMediaBridge.parseMediaStateResult("null"))
+        assertNull(WebMediaBridge.parseMediaStateResult("invalid"))
+    }
+
+    @Test
+    fun streamDetectorIdentifiesHlsDashMp4AndRejectsSegmentsAdsAndUnsafeSchemes() {
+        val hls = BrowserStreamDetector.detect("https://cdn.example.com/live/master.m3u8?token=abc", "Canal 1")
+        assertNotNull(hls)
+        assertEquals("application/x-mpegURL", hls!!.mimeHint)
+        assertEquals("Canal 1", hls.pageTitle)
+
+        val dash = BrowserStreamDetector.detect("https://video.example.org/stream/manifest.mpd")
+        assertEquals("application/dash+xml", dash?.mimeHint)
+
+        val mp4 = BrowserStreamDetector.detect("https://media.example.org/movie.mp4")
+        assertEquals("video/mp4", mp4?.mimeHint)
+
+        assertNull(BrowserStreamDetector.detect("https://cdn.example.com/chunk01.ts"))
+        assertNull(BrowserStreamDetector.detect("https://cdn.example.com/seg02.m4s"))
+        assertNull(BrowserStreamDetector.detect("https://ads.doubleclick.net/video.mp4"))
+        assertNull(BrowserStreamDetector.detect("javascript:alert(1)"))
+        assertNull(BrowserStreamDetector.detect("file:///sdcard/video.mp4"))
+    }
+
+    @Test
+    fun speedDialHtmlAppliesDesignOklchTokensEscapesXssAndDeduplicatesRecents() {
+        val bookmarks =
+            listOf(
+                BrowserBookmark("yt", "YouTube <script>alert(1)</script>", "https://m.youtube.com"),
+                BrowserBookmark("bad", "Bad", "javascript:alert(1)")
+            )
+        val history =
+            listOf(
+                BrowserHistoryEntry("https://m.youtube.com/", "YouTube", 10L),
+                BrowserHistoryEntry("https://example.org/news", "News & Weather", 20L)
+            )
+        val darkHtml =
+            BrowserSpeedDialHtml.buildHtml(bookmarks, history, BrowserSearchEngine.DUCKDUCKGO, isDarkMode = true)
+        assertTrue(darkHtml.contains("oklch(0.125 0.010 240)"))
+        assertTrue(darkHtml.contains("--border-control:"))
+        assertTrue(darkHtml.contains(":focus-visible"))
+        assertTrue(darkHtml.contains("'IBM Plex Sans'"))
+        assertTrue(darkHtml.contains("KEEL_BLOCKED_SCHEME"))
+        assertTrue(darkHtml.contains("u.protocol==='http:'||u.protocol==='https:'"))
+        assertTrue(darkHtml.contains("https://duckduckgo.com/?q="))
+        assertTrue(darkHtml.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+        assertFalse(darkHtml.contains("<script>alert(1)</script>"))
+        assertFalse(darkHtml.contains("javascript:alert(1)"))
+        assertTrue(darkHtml.contains("News &amp; Weather"))
+
+        val lightHtml =
+            BrowserSpeedDialHtml.buildHtml(bookmarks, emptyList(), BrowserSearchEngine.GOOGLE, isDarkMode = false)
+        assertTrue(lightHtml.contains("oklch(0.978 0.004 240)"))
+    }
+
+    @Test
+    fun tabManagerCapsAtFourTabsSwitchesCleanlyAndResetsLastClosedTabToSpeedDial() {
+        val manager = BrowserTabManager("https://www.google.com")
+        assertEquals(1, manager.tabCount())
+
+        val tab2 = manager.createTab("https://m.youtube.com")
+        val tab3 = manager.createTab()
+        val tab4 = manager.createTab("https://pt.wikipedia.org")
+        assertNotNull(tab2)
+        assertNotNull(tab3)
+        assertNotNull(tab4)
+        assertTrue(tab3!!.isSpeedDial)
+        assertEquals(4, manager.tabCount())
+        assertNull(manager.createTab("https://example.org"))
+
+        assertEquals(tab2!!.id, manager.switchTab(tab2.id)?.id)
+        assertTrue(manager.summaries().first { it.id == tab2.id }.isActive)
+
+        manager.closeTab(tab2.id)
+        manager.closeTab(tab3.id)
+        manager.closeTab(tab4!!.id)
+        assertEquals(1, manager.tabCount())
+
+        val lastId = manager.activeTabId()
+        val closedLast = manager.closeTab(lastId)
+        assertNotNull(closedLast)
+        assertEquals(1, manager.tabCount())
+        assertTrue(manager.activeTab().isSpeedDial)
+    }
+
+    @Test
+    fun siteSettingsResolverAndCodecsMergeOverridesAndAllowlist() {
+        val overrides =
+            mapOf(
+                "app.plex.tv" to
+                    BrowserSiteOverride("app.plex.tv", desktopMode = true, textZoom = 120, adBlockEnabled = true)
+            )
+        val encodedOverrides = BrowserSiteSettingsCodec.encodeOverrides(overrides)
+        assertEquals(overrides, BrowserSiteSettingsCodec.decodeOverrides(encodedOverrides))
+
+        val allowlist = setOf("news.example.com")
+        val encodedAllowlist = BrowserSiteSettingsCodec.encodeHostSet(allowlist)
+        assertEquals(allowlist, BrowserSiteSettingsCodec.decodeHostSet(encodedAllowlist))
+
+        val effectivePlex =
+            BrowserSiteSettingsResolver.resolve(
+                url = "https://app.plex.tv/desktop",
+                globalDesktopMode = false,
+                globalTextZoom = 100,
+                globalAdBlockEnabled = true,
+                globalCookieBannerBlockEnabled = true,
+                overrides = overrides,
+                adBlockAllowlist = allowlist
+            )
+        assertTrue(effectivePlex.isDesktopMode)
+        assertEquals(120, effectivePlex.textZoom)
+        assertTrue(effectivePlex.hasOverride)
+
+        val effectiveAllowlisted =
+            BrowserSiteSettingsResolver.resolve(
+                url = "https://sub.news.example.com/article",
+                globalDesktopMode = false,
+                globalTextZoom = 100,
+                globalAdBlockEnabled = true,
+                globalCookieBannerBlockEnabled = true,
+                overrides = emptyMap(),
+                adBlockAllowlist = allowlist
+            )
+        assertFalse(effectiveAllowlisted.isAdBlockEnabled)
+        assertFalse(effectiveAllowlisted.isCookieBannerBlockEnabled)
+
+        assertFalse(
+            BrowserAdBlocker.shouldBlockHost(
+                host = "ads.doubleclick.net",
+                isForMainFrame = false,
+                enabled = true,
+                pageHost = "sub.news.example.com",
+                allowlist = allowlist
+            )
+        )
+        assertTrue(
+            BrowserAdBlocker.shouldBlockHost(
+                host = "ads.doubleclick.net",
+                isForMainFrame = false,
+                enabled = true,
+                pageHost = "other.example.org",
+                allowlist = allowlist
+            )
+        )
+    }
+
+    @Test
+    fun bookmarksCodecSanitizesUnsafeSchemesAndRejectsMalformedJson() {
+        val rawBookmarksJson =
+            """[{"id":"a","title":"YouTube","url":"https://m.youtube.com"},""" +
+                """{"id":"x","title":"XSS","url":"javascript:alert(1)"},""" +
+                """{"id":"f","title":"File","url":"file:///etc/passwd"}]"""
+        val decoded = BrowserBookmarksCodec.decode(rawBookmarksJson)
+        assertEquals(listOf(BrowserBookmark("a", "YouTube", "https://m.youtube.com")), decoded)
+        assertNull(BrowserBookmarksCodec.decode("{invalid}"))
+
+        val hugeJson =
+            (1..250).joinToString(prefix = "[", postfix = "]") { idx ->
+                """{"id":"b$idx","title":"Site $idx","url":"https://site$idx.example.org"}"""
+            }
+        assertEquals(BrowserBookmarksCodec.MAX_BOOKMARKS, BrowserBookmarksCodec.decode(hugeJson)?.size)
+
+        assertFalse(BrowserProtectedMediaPolicy.isTrustedHttpsOrigin("example.com"))
+        assertTrue(BrowserProtectedMediaPolicy.isTrustedHttpsOrigin("https://example.com"))
+
+        val redactedPass =
+            WebInputBridge.parseInputRequestResult(
+                """{"text":"supersecret","hint":"Password","isPassword":true,"submitOnDone":true}""",
+                requestId = 99L
+            )
+        assertEquals("", redactedPass?.initialText)
+        assertTrue(redactedPass?.isPassword == true)
+    }
+
+    @Test
+    fun packagedAdBlockAssetContainsCuratedDomainsAndPresentationPreservesResilienceContracts() {
+        val assetFile = resolveBrowserFile("src/main/assets/adblock_hosts.txt")
+        val parsed = BrowserAdBlocker.parseDomainList(assetFile.readText())
+        assertTrue("Expected curated adblock asset with >= 200 domains, got ${parsed.size}", parsed.size >= 200)
+        assertTrue(parsed.contains("doubleclick.net"))
+        assertTrue(parsed.contains("outbrain.com"))
+        assertFalse(parsed.contains("youtube.com"))
+
+        val presentationSrc =
+            resolveBrowserFile("src/main/kotlin/com/keel/auto/feature/browser/CarWebPresentation.kt").readText()
+        assertTrue(presentationSrc.contains("onRenderProcessGone"))
+        assertTrue(presentationSrc.contains("onJsAlert"))
+        assertTrue(presentationSrc.contains("onJsConfirm"))
+        assertTrue(presentationSrc.contains("onJsPrompt"))
+        assertTrue(presentationSrc.contains("onReceivedSslError"))
+        assertTrue(presentationSrc.contains("onProgressChanged"))
+        assertTrue(presentationSrc.contains("customViewHost.isActive()"))
+        assertTrue(presentationSrc.contains("dismissPreservingSession"))
+        assertTrue(presentationSrc.contains("fun dispatchFling("))
+        assertTrue(presentationSrc.contains("fun dispatchScale("))
+        assertTrue(presentationSrc.contains("zoomBy("))
+    }
+
+    private fun resolveBrowserFile(relativeFromModule: String): File {
+        val resolved =
+            listOf(
+                File(relativeFromModule),
+                File("feature/browser/$relativeFromModule")
+            ).firstOrNull { it.isFile }
+        return checkNotNull(resolved) { "Expected file at $relativeFromModule or feature/browser/$relativeFromModule" }
+    }
+}

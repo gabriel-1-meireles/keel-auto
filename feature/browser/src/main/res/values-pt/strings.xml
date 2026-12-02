@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="browser_title">Navegador Keel</string>
+    <string name="browser_loading">Carregando página…</string>
+    <string name="browser_error_invalid_url">URL inválida ou esquema não suportado</string>
+    <string name="browser_error_load_failed">Falha ao carregar a página</string>
+    <string name="browser_error_ssl">Ligação insegura (certificado SSL inválido)</string>
+    <string name="browser_error_renderer_restarted">Página recuperada após reinício do motor web</string>
+    <string name="browser_error_title">Sem ligação ou falha ao carregar</string>
+    <string name="browser_action_retry">Tentar novamente</string>
+    <string name="browser_action_back">Voltar</string>
+    <string name="browser_action_reload">Recarregar</string>
+    <string name="browser_bookmarks_title">Favoritos</string>
+    <string name="browser_speed_dial_title">Início</string>
+</resources>

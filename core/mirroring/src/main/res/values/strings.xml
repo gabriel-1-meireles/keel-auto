@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mirroring_notif_channel_name">Screen Mirroring</string>
+    <string name="mirroring_notif_channel_desc">Persistent notification while capturing the screen for Android Auto</string>
+    <string name="mirroring_notif_title">Keel Auto active</string>
+    <string name="mirroring_notif_body">Screen mirroring is running</string>
+    <string name="mirroring_notif_body_privacy">Privacy active — screen hidden on the car display</string>
+    <string name="mirroring_notif_action_stop">Stop</string>
+    <string name="mirroring_notif_action_privacy_hide">Hide screen</string>
+    <string name="mirroring_notif_action_privacy_show">Show screen</string>
+    <string name="mirroring_notif_action_dimmer">Dim screen</string>
+    <string name="mirroring_consent_channel_name">Mirroring permission</string>
+    <string name="mirroring_consent_channel_desc">Prompts to start screen capture on your phone</string>
+    <string name="mirroring_consent_notif_title">Confirm mirroring</string>
+    <string name="mirroring_consent_notif_body">Tap to authorize screen capture for Android Auto.</string>
+    <string name="mirroring_consent_notif_action">Allow</string>
+    <string name="mirroring_error_projection_unavailable">Screen capture is unavailable on this device.</string>
+    <string name="mirroring_error_surface_unavailable">Video surface is not ready yet.</string>
+</resources>

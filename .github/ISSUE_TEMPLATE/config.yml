@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installation & Android Auto Setup Guide
+    url: https://github.com/gabriel-1-meireles/keel-auto#installation-for-android-auto
+    about: Check Android 14+ installer requirements (ADB / KingInstaller) and Restricted Settings before opening an issue.

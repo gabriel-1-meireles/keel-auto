@@ -1,0 +1,7 @@
+Initial open-source beta release (v0.1.0-beta):
+- OpenGL ES 2.0 screen mirroring (FIT/FILL) with touch and batched scroll forwarding
+- Built-in parked-use web browser with bookmarks
+- Local media player & BYO M3U/Xtream IPTV player powered by Media3
+- Car dashboard launcher and display brightness controls
+- Android 10-15 support without root or Shizuku
+- F-Droid reproducible build configuration (FOSS-only, dependenciesInfo disabled)

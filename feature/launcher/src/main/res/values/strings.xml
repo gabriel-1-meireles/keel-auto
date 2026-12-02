@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_title">Keel Auto</string>
+    <string name="launcher_subtitle">Android Auto Developer Mode</string>
+    <string name="launcher_search_hint">Search apps…</string>
+    <string name="launcher_force_landscape">Force Landscape</string>
+    <string name="launcher_floating_dock">Floating Dock</string>
+    <string name="launcher_dim_screen">OLED Mode</string>
+    <string name="launcher_dim_wake_title">OLED Power Saver</string>
+    <string name="launcher_dim_wake_hint">Tap anywhere to wake</string>
+    <string name="launcher_loading">Loading apps…</string>
+    <string name="launcher_empty_title">No apps found</string>
+    <string name="launcher_empty_cta">Reload</string>
+    <string name="launcher_error_title">Failed to load apps</string>
+    <string name="launcher_error_retry">Try Again</string>
+    <string name="launcher_favorite_add">Add to favorites</string>
+    <string name="launcher_favorite_remove">Remove from favorites</string>
+    <string name="launcher_profile_edit">Configure display profile</string>
+    <string name="launcher_profile_title">Display profile</string>
+    <string name="launcher_profile_force_landscape">Force landscape on launch</string>
+    <string name="launcher_profile_crop_system_bars">Crop system bars</string>
+    <string name="launcher_profile_dim_phone_screen">Global phone dimmer</string>
+    <string name="launcher_profile_night_filter">Night filter</string>
+    <string name="launcher_profile_scale_mode">Scale mode</string>
+    <string name="launcher_profile_scale_fit">FIT</string>
+    <string name="launcher_profile_scale_fill">FILL</string>
+    <string name="launcher_profile_scale_crop">CROP</string>
+    <string name="launcher_profile_fps_cap">FPS cap</string>
+    <string name="launcher_profile_fps_value">%1$d FPS</string>
+    <string name="launcher_profile_rotation">Video rotation</string>
+    <string name="launcher_profile_rotation_value">%1$d°</string>
+    <string name="launcher_profile_save">Save</string>
+    <string name="launcher_profile_cancel">Cancel</string>
+    <string name="overlay_dock_collapse">Collapse</string>
+    <string name="overlay_dock_expand">Dock</string>
+    <string name="overlay_dock_back">Back</string>
+    <string name="overlay_dock_recents">Recents</string>
+    <string name="overlay_dock_launcher">Launcher</string>
+    <string name="overlay_dock_rotate">Rotate</string>
+    <string name="overlay_dock_cursor">Cursor</string>
+    <string name="overlay_dock_dim">Dim</string>
+    <string name="overlay_dock_stop">Stop</string>
+    <string name="overlay_permission_required">Allow display over other apps in Settings</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="browser_title">Keel Browser</string>
+    <string name="browser_loading">Loading page…</string>
+    <string name="browser_error_invalid_url">Invalid URL or unsupported scheme</string>
+    <string name="browser_error_load_failed">Failed to load page</string>
+    <string name="browser_error_ssl">Insecure connection (invalid SSL certificate)</string>
+    <string name="browser_error_renderer_restarted">Page recovered after web engine restart</string>
+    <string name="browser_error_title">No connection or failed to load</string>
+    <string name="browser_action_retry">Try again</string>
+    <string name="browser_action_back">Back</string>
+    <string name="browser_action_reload">Reload</string>
+    <string name="browser_bookmarks_title">Bookmarks</string>
+    <string name="browser_speed_dial_title">Home</string>
+</resources>

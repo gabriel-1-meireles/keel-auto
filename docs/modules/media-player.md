@@ -1,0 +1,24 @@
+# Module Contract: `media-player`
+
+- **Scope:** Native Jetpack Media3 (`ExoPlayer` + `MediaLibraryService`) rendering local/IPTV HLS, DASH, and SmoothStreaming streams directly onto `MirrorInputSurfaceSink` without `MediaProjection` or `AccessibilityService`, backed by Room SQLite for large managed IPTV playlists (M3U URL, Xtream Codes, local SAF files, raw M3U text).
+- **Owned Tables:** `iptv_playlists`, `playlist_hidden_groups`, `media_channels`, `resume_positions` (local Android Room SQLite `keel_iptv_catalog.db`)
+- **Domain Required:** true
+- **Max Complexity:** AST <= 15
+
+## Business Rules & Non-Negotiable Invariants
+- `[INV-MP-01]` `M3uPlaylistParser`, `XtreamCodesClient`, and `MediaLibraryCatalog` parse `#EXTINF`/Xtream playlists safely, allow only `http`/`https`/`content`/`file` media URIs and `http`/`https` `logoUrl` strings, and group library items under `FLAG_BROWSABLE` categories with zero inline `Bitmap` payloads.
+- `[INV-MP-02]` `KeelMediaLibraryService` uses `ExoPlayer` with `USAGE_MEDIA` (`handleAudioFocus = true`, `setHandleAudioBecomingNoisy = true`), `foregroundServiceType="mediaPlayback"`, and deterministic release in `onDestroy()`.
+- `[INV-MP-03]` `MediaPlayerController` attaches video playback to `MirrorInputSurfaceSink.prepareInputSurface(...)` and publishes immutable `StateFlow<MediaPlayerUiState>`.
+- `[INV-MP-04]` `:feature:media-player` never imports `:core:car-bridge`, `MediaProjection`, or `AccessibilityService`.
+
+## Public Seams & Contracts
+- `MediaPlayerModels.kt` & `IptvPlaylistModels.kt`: `MediaSourceItem` (with `playlistId`, `logoUrl`, `userAgent`, `referer`, `tvgId`), `MediaCategory`, `MediaPlayerStatus`, `MediaTrackOption`, `M3uSubscription`, `PlaylistSourceType`, `XtreamAccountInfo`, `IptvPlaylist`, `StreamHttpHeaders`, `PlaylistGroupCount`, `CatalogQueryFilter`, `PlaylistCreateRequest`, `PlaylistUpdateRequest`, `PlaylistOperationResult`, `MediaPlayerUiState`, `MediaBrowseNode`, `M3uPlaylistParser` (extracting `group-title`, `tvg-logo`, `tvg-id`, `#EXTVLCOPT` headers, and Kodi `|User-Agent=` pipe headers).
+- `db/IptvEntities.kt`, `db/IptvDao.kt`, `db/IptvDatabase.kt`, `MediaCatalogRepository.kt`: Room SQLite persistence with indexed search, group visibility filtering, atomic favorite-preserving `replacePlaylistChannels`, bounded LRU resume positions, automatic one-time migration from legacy `MediaCatalogStore`, and pure-JVM `InMemoryMediaCatalogRepository` fallback.
+- `IptvHttpFetcher.kt`, `XtreamCodesClient.kt`, `IptvSecretCipher.kt`, `IptvJsonReader.kt`: 50 MB streaming M3U fetcher/parser, Xtream Codes `player_api.php` Live TV + account info client, and Android Keystore `AES/GCM` credential encryption with password redaction.
+- `MediaPlaybackEngine.kt`, `IptvPlaybackEngine.kt`, `LocalMediaPlaybackEngine.kt`, `MediaPlayerEngine.kt`, & `MediaTrackSelector.kt`: isolated `MediaPlaybackEngine` contract (`PlaybackEngineKind.IPTV` vs `PlaybackEngineKind.LOCAL_MEDIA`) routed by `PlaybackEngineRouter` behind a single `MediaPlayerController` facade; `IptvPlaybackEngine` owns live-zapping `LoadControl`, single-connection-per-host OkHttp + idle-socket eviction + HTTP 509 cooldown `IptvLoadErrorHandlingPolicy` + `StreamHeaderRegistry` + ClearKey DRM + live-window/MIME/Xtream recovery + 5s stall watchdog; `LocalMediaPlaybackEngine` owns `DefaultDataSource` + VOD seek-friendly `LocalMediaTuning` + `WAKE_MODE_LOCAL` + local file/codec diagnostics; both share `buildConfiguredExoPlayer` (`USAGE_MEDIA`, audio focus, noisy handling).
+- `MediaPlayerController.kt`, `MediaCatalogCoordinator.kt`, `IptvPlaylistCoordinator.kt`, `MediaPlayerRuntime.kt`: full playlist CRUD (`createPlaylist`, `importLocalPlaylist`, `updatePlaylist`, `setPlaylistEnabled`, `setPlaylistHiddenGroups`, `loadPlaylistGroups`, `refreshPlaylist`, `refreshAllPlaylists`, `deletePlaylist`), indexed `queryCatalog`/`queryCatalogAsync`, automatic due-refresh check on hydration, plus all legacy M3U/local/playback/resume APIs.
+- `KeelMediaLibraryService.kt`: `MediaLibraryService` (`onGetLibraryRoot`, `onGetChildren`, `onGetItem`, `onAddMediaItems`, `onPlaybackResumption`).
+
+## Verification & Invariant Tests
+- `MediaLibraryCatalogTest.kt` (`@invariant INV-MP-01`, `@invariant INV-MP-04`), `MediaPlayerControllerTest.kt` (`@invariant INV-MP-02`, `@invariant INV-MP-03`), `MediaCatalogManagementTest.kt`, `MediaPlayerEnhancementsTest.kt`, `IptvPlaylistManagementTest.kt` (`@invariant INV-MP-01`, streaming M3U, headers, Xtream Codes, smart sync, hidden groups, enable/disable, delete), `PlaybackEnginesSplitTest.kt` (`@invariant INV-MP-02`, `@invariant INV-MP-03`, isolated `IptvPlaybackEngine` & `LocalMediaPlaybackEngine` rules + transparent engine handoff), `IptvConnectionLimitTest.kt` (`@invariant INV-MP-02`, single-connection IPTV transport + HTTP 509 cooldown policy).
+- Command: `./gradlew :feature:media-player:testDebugUnitTest :feature:media-player:detekt :feature:media-player:ktlintCheck`.

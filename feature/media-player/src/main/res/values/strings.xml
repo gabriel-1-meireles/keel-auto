@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_library_root_title">Keel Media</string>
+    <string name="media_category_favorites">Favorites</string>
+    <string name="media_category_iptv">IPTV &amp; Streams</string>
+    <string name="media_category_local">Local Media</string>
+    <string name="media_error_invalid_uri">Invalid or unsupported media URI</string>
+    <string name="media_error_playback_failed">Media playback failed</string>
+    <string name="media_error_http_509">IPTV server connection limit reached (HTTP 509). Wait a few seconds and try again.</string>
+    <string name="media_error_http_status">HTTP error %1$d while opening channel</string>
+    <string name="media_error_cleartext_blocked">HTTP connection blocked by network policy</string>
+    <string name="media_error_unsupported_stream">Unsupported stream format or invalid URL</string>
+    <string name="media_error_ssl">SSL/TLS certificate error on server</string>
+    <string name="media_error_unreachable">Server unreachable or timed out</string>
+    <string name="media_error_local_not_found">Local file not found or moved</string>
+    <string name="media_error_local_no_permission">No permission to read local file</string>
+    <string name="media_error_local_unsupported">Unsupported local file format</string>
+    <string name="media_error_local_decode_failed">Failed to decode local video</string>
+</resources>

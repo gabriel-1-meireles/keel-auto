@@ -1,0 +1,16 @@
+Keel Auto is an open-source Android Auto companion app for parked use that brings screen mirroring, a built-in web browser, and a local media / BYO M3U & Xtream IPTV player to your car head unit — with zero root, zero Shizuku, no ads, and no telemetry.
+
+Features:
+- Screen Mirroring: Captures your phone display via Android MediaProjection and renders it to the Android Auto surface using a dedicated OpenGL ES 2.0 pipeline with FIT and FILL scaling modes.
+- Touch & Gesture Control: Maps taps, drags, and scroll gestures from the car touchscreen back to your phone via Android AccessibilityService.
+- Built-in Web Browser: Browse the web directly on your car display while parked, with bookmarks and car-friendly controls.
+- Media Player & IPTV (BYO): Play local audio/video files or user-supplied M3U / Xtream playlists powered by AndroidX Media3 (ExoPlayer) with explicit Android Auto audio focus handling.
+- Parked Dashboard & Display Controls: Quick launcher for apps and media, plus global brightness/dimming controls.
+- Privacy-First & 100% FOSS: No Google Play Services, no Firebase, no trackers, licensed under GNU GPLv3.
+
+Important Android Auto Installation Note (Android 14+):
+Android Auto verifies the app's installer source (installerPackageName). Installing directly through a file manager, Obtainium, or the F-Droid client may cause the app not to appear on your car screen. To make Keel Auto visible in Android Auto, enable Android Auto Developer Mode (Unknown Sources) and install the APK via ADB (`adb install -r -i com.android.vending keel-auto.apk`) or a community installer tool such as KingInstaller.
+
+Disclaimers:
+- Road Safety: Intended strictly for use while the vehicle is safely parked. Never operate mirroring, video playback, or web browsing while driving. You assume full responsibility for safe and lawful use. Keel Auto is an independent project and is not affiliated with, endorsed by, or sponsored by Google or Android Auto.
+- Media & IPTV Content: Keel Auto is solely a media player for local files and playlists supplied by the user. It does not bundle, host, provide, or distribute any TV channels, streams, or copyrighted content.

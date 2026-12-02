@@ -1,0 +1,1166 @@
+package com.keel.auto.core.mirroring
+
+import android.graphics.SurfaceTexture
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Message
+import android.os.Process
+import android.util.Log
+import android.view.Surface
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Rendering quality preset for OES external texture sampling in [GlMirrorRenderer]. */
+enum class MirrorRenderQuality {
+    BALANCED,
+    HIGH_SHARPNESS
+}
+
+/**
+ * Dedicated KeelGLThread OpenGL ES 2.0 renderer for Phase 2 live phone mirroring.
+ * Consumes VirtualDisplay frames via SurfaceTexture (GL_TEXTURE_EXTERNAL_OES), applies
+ * FIT/FILL/CROP geometry, and publishes immutable TransformSnapshots for inverse touch mapping.
+ */
+@Suppress("LargeClass", "TooManyFunctions")
+class GlMirrorRenderer(
+    initialSourceWidth: Int = DEFAULT_SOURCE_WIDTH,
+    initialSourceHeight: Int = DEFAULT_SOURCE_HEIGHT
+) : MirrorInputSurfaceSink {
+    private val stateLock = Any()
+    private val surfaceLock = Any()
+
+    private val released = AtomicBoolean(false)
+    private val surfaceGeneration = AtomicLong(0L)
+
+    private var sourceWidth = initialSourceWidth.coerceAtLeast(1)
+    private var sourceHeight = initialSourceHeight.coerceAtLeast(1)
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var visibleRect = ViewportRect(0f, 0f, 0f, 0f)
+    private var hasExplicitVisibleArea = false
+    private var hostVisibleRect: ViewportRect? = null
+    private var hostStableRect: ViewportRect? = null
+    private var observedShrunkHostVisibleRect: ViewportRect? = null
+    private var observedSplitPanelRect: ViewportRect? = null
+    private var currentScaleMode = ScaleMode.FIT
+    private var currentRenderQuality = MirrorRenderQuality.BALANCED
+    private var currentVisualConfig = MirrorVisualConfig()
+    private var mediaPlaybackPacingActive = false
+    private var cursorOverlay = CursorOverlayState()
+    private var tapRipple = TapRippleState()
+    private var osdOverlay = OsdOverlayState()
+    private var menuPillOverlay = MenuPillOverlayState()
+    private var hostBarsHidden = false
+    private var lastBarsHiddenAtNs = 0L
+    private var lastMenuPillHitRect: ViewportRect? = null
+    private var osdVersion = 0L
+    private var attachedSurface: Surface? = null
+
+    private val _scaleMode = MutableStateFlow(ScaleMode.FIT)
+    val scaleMode: StateFlow<ScaleMode> = _scaleMode.asStateFlow()
+
+    private val _renderQuality = MutableStateFlow(MirrorRenderQuality.BALANCED)
+    val renderQuality: StateFlow<MirrorRenderQuality> = _renderQuality.asStateFlow()
+
+    private val _visualConfig = MutableStateFlow(MirrorVisualConfig())
+    val visualConfig: StateFlow<MirrorVisualConfig> = _visualConfig.asStateFlow()
+
+    private val telemetryTracker = MirrorTelemetryTracker()
+    private val _telemetry = MutableStateFlow(MirrorTelemetry())
+    val telemetry: StateFlow<MirrorTelemetry> = _telemetry.asStateFlow()
+
+    private val _snapshot =
+        MutableStateFlow(
+            TransformCalculator.calculateSnapshot(
+                surfaceWidth = 0,
+                surfaceHeight = 0,
+                visibleRect = visibleRect,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                scaleMode = ScaleMode.FIT
+            )
+        )
+    val snapshot: StateFlow<TransformSnapshot> = _snapshot.asStateFlow()
+
+    private val eglContext = EglSurfaceContext()
+    private val glProgram = OesMirrorGlProgram()
+    private val stMatrix = FloatArray(MATRIX_SIZE)
+
+    private var surfaceTexture: SurfaceTexture? = null
+    private var inputSurface: Surface? = null
+    private var surfaceTextureAttachedToGl = false
+    private val pendingFrames = AtomicInteger(0)
+    private val renderScheduled = AtomicBoolean(false)
+    private var hasFrame = false
+    private var lastFrameRenderNs = 0L
+
+    private val glThreadLock = Any()
+
+    @Volatile
+    private var glThread: HandlerThread? = null
+
+    @Volatile
+    private var glHandler: Handler? = null
+
+    /** Attaches a car [surface] of [width]x[height] and renders incoming OES frames on KeelGLThread. */
+    fun attachSurface(surface: Surface, width: Int, height: Int) {
+        val canAttach = !released.get() && surface.isValid
+        if (!canAttach || width <= 0 || height <= 0) {
+            return
+        }
+        synchronized(stateLock) {
+            val sameSize = surfaceWidth == width && surfaceHeight == height
+            surfaceWidth = width
+            surfaceHeight = height
+            if (!sameSize) {
+                resetHostAreaTrackingLocked()
+            }
+            visibleRect = resolveEffectiveViewportLocked()
+            hasExplicitVisibleArea =
+                safeVisualConfig().viewportMode == MirrorViewportMode.SAFE_AREA &&
+                (hostStableRect != null || observedShrunkHostVisibleRect != null || hostVisibleRect != null)
+            syncMenuPillLocked()
+            publishSnapshotLocked()
+        }
+        val generation =
+            synchronized(surfaceLock) {
+                attachedSurface = surface
+                surfaceGeneration.incrementAndGet()
+            }
+        val handler = ensureGlThreadStarted()
+        if (handler != null && safeGlThreadAlive()) {
+            handler.post { attachWindowOnGlThread(surface, generation) }
+        }
+    }
+
+    private fun attachWindowOnGlThread(surface: Surface, generation: Long) {
+        val stillCurrent = !released.get() && surfaceGeneration.get() == generation
+        if (stillCurrent && surface.isValid && eglContext.attachWindowSurface(surface)) {
+            safeGlHandler()?.removeCallbacksAndMessages(RENDER_MESSAGE_TOKEN)
+            renderScheduled.set(false)
+            lastFrameRenderNs = 0L
+            val (quality, privacyActive) =
+                synchronized(stateLock) {
+                    currentRenderQuality to safeVisualConfig().privacyCurtainActive
+                }
+            if (!hasFrame && !privacyActive) {
+                clearAttachedOutputOnGlThread()
+            }
+            glProgram.ensureInitialized(quality)
+            consumeAndDrawFrame(generation)
+        }
+    }
+
+    /**
+     * Tracks the transient unobscured car surface area reported by `SurfaceCallback.onVisibleAreaChanged`.
+     * Updates Menu pill visibility without resizing the rendered viewport when hover bars toggle.
+     */
+    fun updateVisibleArea(left: Int, top: Int, right: Int, bottom: Int) {
+        if (released.get()) {
+            return
+        }
+        val shouldRender =
+            synchronized(stateLock) {
+                val rawRect = ViewportRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                val clamped = TransformCalculator.clampVisibleRect(rawRect, surfaceWidth, surfaceHeight) ?: return
+                hostVisibleRect = clamped
+                val isInset = MenuPillGeometry.isInsetFromSurface(clamped, surfaceWidth, surfaceHeight)
+                if (hostStableRect == null && isInset) {
+                    observedShrunkHostVisibleRect = clamped
+                }
+                applyHostAreaChangeLocked()
+            }
+        if (shouldRender && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /**
+     * Updates the stable unobscured car surface area reported by `SurfaceCallback.onStableAreaChanged`.
+     * Anchors rendering in [MirrorViewportMode.SAFE_AREA] and drives bar-hidden detection for the Menu pill.
+     */
+    fun updateStableArea(left: Int, top: Int, right: Int, bottom: Int) {
+        if (released.get()) {
+            return
+        }
+        val shouldRender =
+            synchronized(stateLock) {
+                val rawRect = ViewportRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                val clamped = TransformCalculator.clampVisibleRect(rawRect, surfaceWidth, surfaceHeight) ?: return
+                hostStableRect = clamped
+                applyHostAreaChangeLocked()
+            }
+        if (shouldRender && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Sets the car display framing mode ([MirrorViewportMode.FULL_SCREEN] or [MirrorViewportMode.SAFE_AREA]). */
+    fun setViewportMode(mode: MirrorViewportMode) {
+        updateVisualConfig { it.copy(viewportMode = mode) }
+    }
+
+    /**
+     * Enables native-cadence (60 fps) pacing during active IPTV/video playback so mirroring FPS caps
+     * do not judder 50/60 fps broadcasts while keeping thermal throttling protection active.
+     */
+    fun setMediaPlaybackPacingActive(active: Boolean) {
+        if (released.get()) {
+            return
+        }
+        synchronized(stateLock) {
+            mediaPlaybackPacingActive = active
+        }
+    }
+
+    /** Toggles between [MirrorViewportMode.FULL_SCREEN] and [MirrorViewportMode.SAFE_AREA]. */
+    fun cycleViewportMode(): MirrorViewportMode {
+        if (released.get()) {
+            return synchronized(stateLock) { safeVisualConfig().viewportMode }
+        }
+        var nextMode = MirrorViewportMode.FULL_SCREEN
+        updateVisualConfig { current ->
+            nextMode = current.viewportMode.next()
+            current.copy(viewportMode = nextMode)
+        }
+        return nextMode
+    }
+
+    /** Returns `true` when `([carX], [carY])` hits the active or recently hidden corner Menu pill. */
+    fun isMenuPillTap(carX: Float, carY: Float, nowNs: Long = System.nanoTime()): Boolean = synchronized(stateLock) {
+        val current = safeMenuPillOverlay()
+        val hitsVisible = current.visible && current.hitRect.contains(carX, carY)
+        val recentHit =
+            lastMenuPillHitRect?.contains(carX, carY) == true &&
+                lastBarsHiddenAtNs > 0L &&
+                (nowNs - lastBarsHiddenAtNs) in 0L..MENU_PILL_WAKE_GRACE_NS
+        hitsVisible || recentHit
+    }
+
+    /** Returns `true` when in [MirrorViewportMode.SAFE_AREA] and `([carX], [carY])` falls in the outer bar margin. */
+    fun isSafeAreaMarginTap(carX: Float, carY: Float): Boolean = synchronized(stateLock) {
+        val mode = safeVisualConfig().viewportMode
+        val hasSurface = surfaceWidth > 0 && surfaceHeight > 0
+        val hasViewport = hasSurface && visibleRect.width() > 0f && visibleRect.height() > 0f
+        mode == MirrorViewportMode.SAFE_AREA && hasViewport && !visibleRect.contains(carX, carY)
+    }
+
+    /** Applies [mode] and recomputes the published [TransformSnapshot]. */
+    fun setScaleMode(mode: ScaleMode) {
+        if (released.get()) {
+            return
+        }
+        synchronized(stateLock) {
+            if (currentScaleMode == mode) {
+                return
+            }
+            currentScaleMode = mode
+            _scaleMode.value = mode
+            publishSnapshotLocked(renderAfter = isSurfaceAttached())
+        }
+    }
+
+    /** Cycles through [ScaleMode.FIT], [ScaleMode.FILL], and [ScaleMode.CROP]. */
+    fun cycleScaleMode(): ScaleMode = synchronized(stateLock) {
+        val entries = ScaleMode.entries
+        val next = entries[(currentScaleMode.ordinal + 1) % entries.size]
+        currentScaleMode = next
+        _scaleMode.value = next
+        publishSnapshotLocked(renderAfter = true)
+        next
+    }
+
+    /** Switches the OES fragment shader quality preset and schedules a redraw when attached. */
+    fun setRenderQuality(quality: MirrorRenderQuality) {
+        if (released.get()) {
+            return
+        }
+        val changed =
+            synchronized(stateLock) {
+                if (currentRenderQuality == quality) {
+                    false
+                } else {
+                    currentRenderQuality = quality
+                    _renderQuality.value = quality
+                    true
+                }
+            }
+        if (changed && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Atomically transforms [MirrorVisualConfig], recomputes [TransformSnapshot], and redraws when attached. */
+    fun updateVisualConfig(transform: (MirrorVisualConfig) -> MirrorVisualConfig) {
+        if (released.get()) {
+            return
+        }
+        synchronized(stateLock) {
+            val previous = safeVisualConfig()
+            val candidate = transform(previous)
+            val next = candidate.copy(overscan = candidate.overscan.sanitized())
+            if (next == previous) {
+                return
+            }
+            currentVisualConfig = next
+            safeVisualConfigFlow()?.value = next
+            if (next.viewportMode != previous.viewportMode) {
+                lastMenuPillHitRect = null
+                lastBarsHiddenAtNs = 0L
+                if (surfaceWidth > 0 && surfaceHeight > 0) {
+                    visibleRect = resolveEffectiveViewportLocked()
+                    hasExplicitVisibleArea =
+                        next.viewportMode == MirrorViewportMode.SAFE_AREA &&
+                        (hostStableRect != null || observedShrunkHostVisibleRect != null || hostVisibleRect != null)
+                    syncMenuPillLocked()
+                }
+            }
+            publishSnapshotLocked(renderAfter = isSurfaceAttached())
+        }
+    }
+
+    /** Enables or disables UV cropping of Android status and navigation system bars. */
+    fun setCropSystemBars(enabled: Boolean) {
+        updateVisualConfig { it.copy(cropSystemBars = enabled) }
+    }
+
+    /** Sets explicit clockwise GL output [rotation] and recomputes geometry. */
+    fun setRotation(rotation: MirrorRotation) {
+        updateVisualConfig { it.copy(rotation = rotation) }
+    }
+
+    /** Cycles clockwise GL output rotation (`0 -> 90 -> 180 -> 270 -> 0`) and returns the next value. */
+    fun cycleRotation(): MirrorRotation {
+        if (released.get()) {
+            return synchronized(stateLock) { safeVisualConfig().rotation }
+        }
+        var nextRotation = MirrorRotation.DEG_0
+        updateVisualConfig { current ->
+            nextRotation = current.rotation.next()
+            current.copy(rotation = nextRotation)
+        }
+        return nextRotation
+    }
+
+    /** Applies symmetric visible-area [overscan] inset margins for OEM displays that clip edges. */
+    fun setOverscan(overscan: MirrorOverscanMargins) {
+        updateVisualConfig { it.copy(overscan = overscan.sanitized()) }
+    }
+
+    /** Enables or disables the night comfort warmth/attenuation shader filter (active in car dark mode). */
+    fun setNightFilterEnabled(enabled: Boolean) {
+        updateVisualConfig { it.copy(nightFilterEnabled = enabled) }
+    }
+
+    /** Updates whether the car head unit is currently in dark mode for the night comfort filter. */
+    fun setCarDarkMode(enabled: Boolean) {
+        updateVisualConfig { it.copy(carDarkModeActive = enabled) }
+    }
+
+    /** Sets the global output luminance [boost] applied in the OES fragment shader across all modes. */
+    fun setBrightnessBoost(boost: MirrorBrightnessBoost) {
+        updateVisualConfig { it.copy(brightnessBoost = boost) }
+    }
+
+    /** Cycles through [MirrorBrightnessBoost] presets (`0 -> +20 -> +40 -> +60 -> 0`) and returns the next value. */
+    fun cycleBrightnessBoost(): MirrorBrightnessBoost {
+        if (released.get()) {
+            return synchronized(stateLock) { safeVisualConfig().brightnessBoost }
+        }
+        var nextBoost = MirrorBrightnessBoost.NORMAL
+        updateVisualConfig { current ->
+            nextBoost = current.brightnessBoost.next()
+            current.copy(brightnessBoost = nextBoost)
+        }
+        return nextBoost
+    }
+
+    /** Enables or disables the ambient blurred pillarbox backdrop in FIT mode. */
+    fun setAmbientPillarboxEnabled(enabled: Boolean) {
+        updateVisualConfig { it.copy(ambientPillarboxEnabled = enabled) }
+    }
+
+    /** Enables or disables the GL privacy curtain while keeping MediaProjection alive. */
+    fun setPrivacyCurtain(active: Boolean) {
+        updateVisualConfig { it.copy(privacyCurtainActive = active) }
+    }
+
+    /** Sets the target frame pacing cap for KeelGLThread rendering. */
+    fun setFpsCap(cap: MirrorFpsCap) {
+        updateVisualConfig { it.copy(fpsCap = cap) }
+    }
+
+    /** Cycles through [MirrorFpsCap] presets (`30 -> 45 -> 60 -> 30`) and returns the next value. */
+    fun cycleFpsCap(): MirrorFpsCap {
+        if (released.get()) {
+            return synchronized(stateLock) { safeVisualConfig().fpsCap }
+        }
+        var nextCap = MirrorFpsCap.FPS_60
+        updateVisualConfig { current ->
+            nextCap = current.fpsCap.next()
+            current.copy(fpsCap = nextCap)
+        }
+        return nextCap
+    }
+
+    /** Enables or disables automatic 30fps throttling when device thermal status reaches moderate+. */
+    fun setThermalEcoEnabled(enabled: Boolean) {
+        updateVisualConfig { it.copy(thermalEcoEnabled = enabled) }
+    }
+
+    /** Updates whether the host device is currently reporting thermal throttling. */
+    fun setThermalThrottled(throttled: Boolean) {
+        updateVisualConfig { it.copy(thermalThrottled = throttled) }
+    }
+
+    /** Triggers a transient expanding cyan tap ripple at normalized `([normX], [normY])` inside drawnRect. */
+    fun showTapRipple(normX: Float, normY: Float) {
+        if (released.get()) {
+            return
+        }
+        val clampedX = if (normX.isFinite()) normX.coerceIn(0f, 1f) else 0f
+        val clampedY = if (normY.isFinite()) normY.coerceIn(0f, 1f) else 0f
+        synchronized(stateLock) {
+            tapRipple =
+                TapRippleState(
+                    active = true,
+                    normX = clampedX,
+                    normY = clampedY,
+                    startedAtNs = System.nanoTime()
+                )
+        }
+        if (isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Updates the normalized virtual cursor overlay position inside drawnRect and triggers a redraw when attached. */
+    fun setCursorOverlay(enabled: Boolean, normX: Float, normY: Float) {
+        if (released.get()) {
+            return
+        }
+        val clampedX = if (normX.isNaN()) 0f else normX.coerceIn(0f, 1f)
+        val clampedY = if (normY.isNaN()) 0f else normY.coerceIn(0f, 1f)
+        val nextCursor = CursorOverlayState(enabled = enabled, normX = clampedX, normY = clampedY)
+        val changed =
+            synchronized(stateLock) {
+                if (cursorOverlay == nextCursor) {
+                    false
+                } else {
+                    cursorOverlay = nextCursor
+                    true
+                }
+            }
+        if (changed && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /**
+     * Displays a brief dark-tech OSD pill banner inside `drawnRect` on `CarSurface`
+     * with optional normalized [progress01] and auto-dismisses after [durationMs].
+     */
+    fun showOsd(text: String, progress01: Float? = null, durationMs: Long = DEFAULT_OSD_DURATION_MS) {
+        if (released.get()) {
+            return
+        }
+        val trimmedText = text.trim()
+        if (durationMs <= 0L || (trimmedText.isEmpty() && progress01 == null)) {
+            clearOsd()
+            return
+        }
+        val clampedProgress = progress01?.let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
+        val version =
+            synchronized(stateLock) {
+                osdVersion += 1L
+                osdOverlay =
+                    OsdOverlayState(
+                        visible = true,
+                        text = trimmedText,
+                        progress01 = clampedProgress,
+                        expiresAtNs = System.nanoTime() + durationMs * NANOS_PER_MS,
+                        version = osdVersion
+                    )
+                osdVersion
+            }
+        val surfaceAttached = isSurfaceAttached()
+        if (surfaceAttached) {
+            ensureGlThreadStarted()
+        }
+        scheduleOsdExpiryOnHandler(version, durationMs)
+        if (surfaceAttached) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Immediately hides any active OSD banner overlay and schedules a redraw if attached. */
+    fun clearOsd() {
+        if (released.get()) {
+            return
+        }
+        val wasVisible =
+            synchronized(stateLock) {
+                osdVersion += 1L
+                val current = safeOsdOverlay()
+                osdOverlay = OsdOverlayState()
+                current.visible
+            }
+        safeGlHandler()?.removeCallbacksAndMessages(OSD_EXPIRE_TOKEN)
+        if (wasVisible && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Updates active capture dimensions reported to live [telemetry]. */
+    override fun updateCaptureDimensions(width: Int, height: Int) {
+        if (released.get() || width < 0 || height < 0) {
+            return
+        }
+        synchronized(stateLock) {
+            publishTelemetryUpdateLocked(safeTelemetryTracker()?.updateCaptureDimensions(width, height))
+        }
+    }
+
+    private fun isSurfaceAttached(): Boolean = synchronized(surfaceLock) { attachedSurface != null }
+
+    /** Detaches the current car surface and synchronously releases its EGLSurface on KeelGLThread. */
+    fun detachSurface() {
+        val generation =
+            synchronized(surfaceLock) {
+                attachedSurface = null
+                surfaceGeneration.incrementAndGet()
+            }
+        synchronized(stateLock) {
+            resetHostAreaTrackingLocked()
+            if (surfaceWidth > 0 && surfaceHeight > 0) {
+                visibleRect = ViewportRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat())
+                publishSnapshotLocked()
+            }
+            publishTelemetryUpdateLocked(safeTelemetryTracker()?.resetTiming())
+        }
+        if (!released.get() && safeGlThreadAlive()) {
+            runOnGlSync {
+                if (surfaceGeneration.get() == generation) {
+                    eglContext.destroyWindowSurface()
+                    drainOffscreenIfPending(synchronized(stateLock) { currentRenderQuality })
+                }
+            }
+        }
+    }
+
+    /** Permanently stops KeelGLThread and releases SurfaceTexture, OES program, and EGL resources. */
+    fun release() {
+        if (!released.compareAndSet(false, true)) {
+            return
+        }
+        synchronized(surfaceLock) {
+            attachedSurface = null
+            surfaceGeneration.incrementAndGet()
+        }
+        val thread: HandlerThread?
+        val handler: Handler?
+        synchronized(glThreadInitLock()) {
+            thread = glThread
+            handler = safeGlHandler()
+        }
+        handler?.removeCallbacksAndMessages(null)
+        safeRenderScheduled()?.set(false)
+        safePendingFrames()?.set(0)
+        if (thread != null && thread.isAlive) {
+            runOnGlSync {
+                releaseInputSurfaceOnGlThread()
+                glProgram.release()
+                eglContext.release()
+            }
+            thread.quitSafely()
+        }
+    }
+
+    override fun prepareInputSurface(width: Int, height: Int): Surface? {
+        if (released.get() || width <= 0 || height <= 0) {
+            return null
+        }
+        synchronized(stateLock) {
+            sourceWidth = width
+            sourceHeight = height
+            publishTelemetryUpdateLocked(safeTelemetryTracker()?.updateCaptureDimensions(width, height))
+            publishSnapshotLocked()
+        }
+        val handler = ensureGlThreadStarted()
+        return if (handler == null) {
+            null
+        } else {
+            runOnGlSync { createInputSurfaceOnGlThread(width, height, handler) }
+        }
+    }
+
+    private fun createInputSurfaceOnGlThread(width: Int, height: Int, handler: Handler): Surface {
+        releaseInputSurfaceOnGlThread()
+        val hasCurrentGl = eglContext.makeCurrentOffscreen()
+        val quality = synchronized(stateLock) { currentRenderQuality }
+        val texId = if (hasCurrentGl) glProgram.ensureInitialized(quality) else 0
+        val texture =
+            if (texId != 0) {
+                surfaceTextureAttachedToGl = true
+                SurfaceTexture(texId)
+            } else {
+                surfaceTextureAttachedToGl = false
+                SurfaceTexture(false)
+            }
+        texture.setDefaultBufferSize(width, height)
+        texture.setOnFrameAvailableListener(
+            {
+                pendingFrames.incrementAndGet()
+                scheduleRender(surfaceGeneration.get())
+            },
+            handler
+        )
+        return Surface(texture).also { createdSurface ->
+            surfaceTexture = texture
+            inputSurface = createdSurface
+        }
+    }
+
+    override fun updateSourceSize(width: Int, height: Int) {
+        updateSourceGeometry(width = width, height = height, resizeSurfaceTexture = true)
+    }
+
+    override fun updateSourceAspect(width: Int, height: Int) {
+        updateSourceGeometry(width = width, height = height, resizeSurfaceTexture = false)
+    }
+
+    override fun clearInputSurface() {
+        if (!released.get() && safeGlThreadAlive()) {
+            runOnGlSync { releaseInputSurfaceOnGlThread() }
+        }
+    }
+
+    private fun updateSourceGeometry(width: Int, height: Int, resizeSurfaceTexture: Boolean) {
+        if (released.get() || width <= 0 || height <= 0) {
+            return
+        }
+        synchronized(stateLock) {
+            sourceWidth = width
+            sourceHeight = height
+            publishTelemetryUpdateLocked(safeTelemetryTracker()?.updateCaptureDimensions(width, height))
+            publishSnapshotLocked()
+        }
+        val handler = safeGlHandler()
+        if (!released.get() && handler != null && safeGlThreadAlive()) {
+            val generation = surfaceGeneration.get()
+            handler.post {
+                if (resizeSurfaceTexture) {
+                    surfaceTexture?.setDefaultBufferSize(width, height)
+                }
+                scheduleRender(generation)
+            }
+        }
+    }
+
+    override fun targetOutputDimensions(): Pair<Int, Int>? {
+        val rect = synchronized(stateLock) { visibleRect }
+        val width = rect.width().roundToInt()
+        val height = rect.height().roundToInt()
+        return if (width > 0 && height > 0) width to height else null
+    }
+
+    private fun releaseInputSurfaceOnGlThread() {
+        safeGlHandler()?.removeCallbacksAndMessages(RENDER_MESSAGE_TOKEN)
+        renderScheduled.set(false)
+        pendingFrames.set(0)
+        lastFrameRenderNs = 0L
+        hasFrame = false
+        surfaceTextureAttachedToGl = false
+        surfaceTexture?.setOnFrameAvailableListener(null)
+        inputSurface?.release()
+        inputSurface = null
+        surfaceTexture?.release()
+        surfaceTexture = null
+        synchronized(stateLock) {
+            publishTelemetryUpdateLocked(safeTelemetryTracker()?.clearCapture())
+        }
+        clearAttachedOutputOnGlThread()
+    }
+
+    private fun clearAttachedOutputOnGlThread() {
+        val surface = synchronized(surfaceLock) { attachedSurface }
+        if (released.get() || surface?.isValid != true) {
+            return
+        }
+        if (!eglContext.canSwap() || !eglContext.makeCurrent()) {
+            return
+        }
+        val currentSnapshot = synchronized(stateLock) { _snapshot.value }
+        if (currentSnapshot.carSurfaceWidth > 0 && currentSnapshot.carSurfaceHeight > 0) {
+            GLES20.glViewport(0, 0, currentSnapshot.carSurfaceWidth, currentSnapshot.carSurfaceHeight)
+        }
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glClearColor(VOID_CLEAR_RED, VOID_CLEAR_GREEN, VOID_CLEAR_BLUE, VOID_CLEAR_ALPHA)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        eglContext.swapBuffers()
+    }
+
+    private fun scheduleRender(generation: Long, delayMs: Long = 0L) {
+        val handler = safeGlHandler()
+        if (released.get() || handler == null || !safeGlThreadAlive()) {
+            return
+        }
+        if (renderScheduled.compareAndSet(false, true)) {
+            val message =
+                Message.obtain(handler) {
+                    renderScheduled.set(false)
+                    consumeAndDrawFrame(generation)
+                }.apply {
+                    obj = RENDER_MESSAGE_TOKEN
+                }
+            val posted =
+                if (delayMs > 0L) {
+                    handler.sendMessageDelayed(message, delayMs)
+                } else {
+                    handler.sendMessage(message)
+                }
+            if (!posted) {
+                message.recycle()
+                renderScheduled.set(false)
+            }
+        }
+    }
+
+    private fun consumeAndDrawFrame(expectedGeneration: Long) {
+        val surface = activeSurfaceForGeneration(expectedGeneration)
+        val config =
+            synchronized(stateLock) {
+                RenderConfig(
+                    snapshot = _snapshot.value,
+                    quality = currentRenderQuality,
+                    cursor = cursorOverlay,
+                    osd = safeOsdOverlay(),
+                    visualConfig = safeVisualConfig(),
+                    tapRipple = safeTapRipple(),
+                    menuPill = safeMenuPillOverlay(),
+                    mediaPlaybackPacingActive = mediaPlaybackPacingActive
+                )
+            }
+        val hasViewport = config.snapshot.carSurfaceWidth > 0 && config.snapshot.carSurfaceHeight > 0
+        if (surface == null || !hasViewport || !eglContext.canSwap()) {
+            drainOffscreenIfPending(config.quality)
+            return
+        }
+        val privacyActive = config.visualConfig.privacyCurtainActive
+        val minIntervalNs =
+            resolveEffectiveMinFrameIntervalNs(config.visualConfig, config.mediaPlaybackPacingActive)
+        val remainingMs =
+            computePacingDelayMs(
+                hasFrame = hasFrame || privacyActive,
+                lastFrameRenderNs = lastFrameRenderNs,
+                nowNs = System.nanoTime(),
+                minFrameIntervalNs = minIntervalNs
+            )
+        if (remainingMs != null) {
+            scheduleRender(expectedGeneration, remainingMs)
+        } else if (eglContext.makeCurrent()) {
+            val textureReady = drainPendingFrames(glProgram.ensureInitialized(config.quality))
+            val canDrawFrame = privacyActive || (textureReady && hasFrame)
+            if (canDrawFrame && isGenerationCurrent(expectedGeneration) && surface.isValid) {
+                drawPacedFrame(expectedGeneration, config)
+            }
+        }
+    }
+
+    private fun drainOffscreenIfPending(quality: MirrorRenderQuality) {
+        if (released.get() || pendingFrames.get() <= 0 || surfaceTexture == null) {
+            return
+        }
+        if (eglContext.makeCurrentOffscreen()) {
+            drainPendingFrames(glProgram.ensureInitialized(quality))
+        }
+    }
+
+    private fun drawPacedFrame(expectedGeneration: Long, config: RenderConfig) {
+        val nowNs = System.nanoTime()
+        val activeOsd = resolveActiveOsd(config.osd, nowNs)
+        val rippleProgress = resolveActiveRippleProgress(config.tapRipple, nowNs)
+        glProgram.drawFrame(
+            snapshot = config.snapshot,
+            texMatrix = stMatrix,
+            quality = config.quality,
+            cursorOverlay = config.cursor,
+            osdOverlay = activeOsd,
+            visualConfig = config.visualConfig,
+            tapRipple = config.tapRipple,
+            rippleProgress = rippleProgress,
+            menuPillOverlay = config.menuPill
+        )
+        val swapped = eglContext.swapBuffers()
+        lastFrameRenderNs = nowNs
+        recordFrameTelemetryOnGlThread(swapped, nowNs)
+        if (pendingFrames.get() > 0) {
+            scheduleRender(expectedGeneration)
+        } else if (rippleProgress != null && !config.visualConfig.privacyCurtainActive) {
+            scheduleRender(expectedGeneration, RIPPLE_FRAME_DELAY_MS)
+        }
+    }
+
+    private fun resolveActiveRippleProgress(ripple: TapRippleState, nowNs: Long): Float? {
+        if (!ripple.active) {
+            return null
+        }
+        val progress = ripple.progress(nowNs)
+        if (progress == null) {
+            synchronized(stateLock) {
+                val current = safeTapRipple()
+                if (current.active && current.startedAtNs == ripple.startedAtNs) {
+                    tapRipple = TapRippleState()
+                }
+            }
+        }
+        return progress
+    }
+
+    private fun resolveActiveOsd(osd: OsdOverlayState, nowNs: Long): OsdOverlayState {
+        if (!osd.visible || nowNs < osd.expiresAtNs) {
+            return osd
+        }
+        synchronized(stateLock) {
+            val current = safeOsdOverlay()
+            if (current.visible && current.version == osd.version) {
+                osdOverlay = OsdOverlayState()
+            }
+        }
+        return OsdOverlayState()
+    }
+
+    private fun recordFrameTelemetryOnGlThread(swapped: Boolean, nowNs: Long) {
+        synchronized(stateLock) {
+            val tracker = safeTelemetryTracker() ?: return
+            if (swapped) {
+                publishTelemetryUpdateLocked(tracker.onFrameRendered(nowNs))
+            } else {
+                tracker.onFramesDropped(1L)
+            }
+        }
+    }
+
+    private fun activeSurfaceForGeneration(expectedGeneration: Long): Surface? {
+        if (!isGenerationCurrent(expectedGeneration)) {
+            return null
+        }
+        val surface = synchronized(surfaceLock) { attachedSurface }
+        return surface?.takeIf { it.isValid }
+    }
+
+    private fun isGenerationCurrent(expectedGeneration: Long): Boolean =
+        !released.get() && surfaceGeneration.get() == expectedGeneration
+
+    private fun drainPendingFrames(texId: Int): Boolean {
+        val texture = surfaceTexture
+        var ready = texId != 0 && texture != null
+        if (ready && !surfaceTextureAttachedToGl) {
+            ready =
+                runCatching {
+                    texture!!.attachToGLContext(texId)
+                    surfaceTextureAttachedToGl = true
+                }.onFailure { error -> Log.w(TAG, "attachToGLContext failed", error) }.isSuccess
+        }
+        val queuedFrames = if (ready) pendingFrames.getAndSet(0) else 0
+        if (ready && queuedFrames > 0) {
+            ready =
+                runCatching {
+                    repeat(queuedFrames) {
+                        texture!!.updateTexImage()
+                    }
+                    texture!!.getTransformMatrix(stMatrix)
+                    hasFrame = true
+                }.onFailure { error -> Log.w(TAG, "updateTexImage failed", error) }.isSuccess
+            recordQueuedFrameDrops(queuedFrames, succeeded = ready)
+        }
+        return ready
+    }
+
+    private fun recordQueuedFrameDrops(queuedFrames: Int, succeeded: Boolean) {
+        val dropped = if (succeeded) (queuedFrames - 1).toLong() else queuedFrames.toLong()
+        if (dropped > 0L) {
+            synchronized(stateLock) {
+                safeTelemetryTracker()?.onFramesDropped(dropped)
+            }
+        }
+    }
+
+    private fun publishSnapshotLocked(renderAfter: Boolean = false) {
+        val visual = safeVisualConfig()
+        _snapshot.value =
+            TransformCalculator.calculateSnapshot(
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+                visibleRect = visibleRect,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                scaleMode = currentScaleMode,
+                rotation = visual.rotation,
+                cropInsets = visual.effectiveCropInsets(),
+                overscan = visual.overscan
+            )
+        val outWidth = visibleRect.width().roundToInt().coerceAtLeast(0)
+        val outHeight = visibleRect.height().roundToInt().coerceAtLeast(0)
+        publishTelemetryUpdateLocked(safeTelemetryTracker()?.updateOutputDimensions(outWidth, outHeight))
+        if (renderAfter) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    private fun scheduleOsdExpiryOnHandler(version: Long, durationMs: Long) {
+        val handler = safeGlHandler() ?: return
+        if (!safeGlThreadAlive()) {
+            return
+        }
+        handler.removeCallbacksAndMessages(OSD_EXPIRE_TOKEN)
+        val message =
+            Message.obtain(handler) {
+                val cleared =
+                    synchronized(stateLock) {
+                        val current = safeOsdOverlay()
+                        if (current.visible && current.version == version) {
+                            osdOverlay = OsdOverlayState()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (cleared && isSurfaceAttached()) {
+                    scheduleRender(surfaceGeneration.get())
+                }
+            }.apply {
+                obj = OSD_EXPIRE_TOKEN
+            }
+        if (!handler.sendMessageDelayed(message, durationMs)) {
+            message.recycle()
+        }
+    }
+
+    private fun publishTelemetryUpdateLocked(updated: MirrorTelemetry?) {
+        if (updated != null) {
+            safeTelemetryFlow()?.value = updated
+        }
+    }
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeTelemetryFlow(): MutableStateFlow<MirrorTelemetry>? = if (_telemetry != null) _telemetry else null
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeTelemetryTracker(): MirrorTelemetryTracker? =
+        if (telemetryTracker != null) telemetryTracker else null
+
+    private fun safeGlHandler(): Handler? = glHandler
+
+    private fun safeGlThreadAlive(): Boolean = glThread?.isAlive == true
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeRenderScheduled(): AtomicBoolean? = if (renderScheduled != null) renderScheduled else null
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safePendingFrames(): AtomicInteger? = if (pendingFrames != null) pendingFrames else null
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun glThreadInitLock(): Any = if (glThreadLock != null) glThreadLock else this
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun ensureGlThreadStarted(): Handler? {
+        if (released.get() || eglContext == null) {
+            return null
+        }
+        val existingHandler = safeGlHandler()
+        return if (existingHandler != null && safeGlThreadAlive()) {
+            existingHandler
+        } else {
+            synchronized(glThreadInitLock()) {
+                if (!released.get() && glThread == null) {
+                    val thread = HandlerThread(GL_THREAD_NAME, Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+                    glThread = thread
+                    glHandler = Handler(thread.looper)
+                }
+                if (released.get()) null else safeGlHandler()
+            }
+        }
+    }
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeOsdOverlay(): OsdOverlayState = if (osdOverlay != null) osdOverlay else OsdOverlayState()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeVisualConfig(): MirrorVisualConfig =
+        if (currentVisualConfig != null) currentVisualConfig else MirrorVisualConfig()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeVisualConfigFlow(): MutableStateFlow<MirrorVisualConfig>? =
+        if (_visualConfig != null) _visualConfig else null
+
+    private fun applyHostAreaChangeLocked(): Boolean {
+        val effective = resolveEffectiveViewportLocked()
+        val viewportChanged = effective != visibleRect
+        if (viewportChanged) {
+            visibleRect = effective
+            hasExplicitVisibleArea =
+                safeVisualConfig().viewportMode == MirrorViewportMode.SAFE_AREA &&
+                (hostStableRect != null || observedShrunkHostVisibleRect != null || hostVisibleRect != null)
+            publishSnapshotLocked(renderAfter = false)
+        }
+        val pillChanged = syncMenuPillLocked()
+        return viewportChanged || pillChanged
+    }
+
+    private fun resolveEffectiveViewportLocked(): ViewportRect {
+        val fullSurface = ViewportRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat())
+        val raw =
+            when (safeVisualConfig().viewportMode) {
+                MirrorViewportMode.FULL_SCREEN -> {
+                    val resolved =
+                        MenuPillGeometry.resolveFullScreenPanelRect(
+                            surfaceWidth = surfaceWidth,
+                            surfaceHeight = surfaceHeight,
+                            hostVisibleRect = hostVisibleRect,
+                            hostStableRect = hostStableRect,
+                            cachedSplitPanelRect = observedSplitPanelRect
+                        )
+                    observedSplitPanelRect = if (resolved == fullSurface) null else resolved
+                    resolved
+                }
+                MirrorViewportMode.SAFE_AREA ->
+                    hostStableRect ?: observedShrunkHostVisibleRect ?: hostVisibleRect ?: fullSurface
+            }
+        return TransformCalculator.clampVisibleRect(raw, surfaceWidth, surfaceHeight) ?: fullSurface
+    }
+
+    private fun syncMenuPillLocked(nowNs: Long = System.nanoTime()): Boolean {
+        val referenceInset = hostStableRect ?: observedShrunkHostVisibleRect
+        val nextHidden =
+            MenuPillGeometry.areHostBarsHidden(
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+                hostVisibleRect = hostVisibleRect,
+                referenceInsetRect = referenceInset
+            )
+        val previousPill = safeMenuPillOverlay()
+        if (hostBarsHidden && !nextHidden && previousPill.visible) {
+            lastBarsHiddenAtNs = nowNs
+            lastMenuPillHitRect = previousPill.hitRect
+        }
+        hostBarsHidden = nextHidden
+        val nextPill =
+            MenuPillGeometry.computeState(
+                MenuPillLayoutInput(
+                    surfaceWidth = surfaceWidth,
+                    surfaceHeight = surfaceHeight,
+                    viewportMode = safeVisualConfig().viewportMode,
+                    barsHidden = nextHidden,
+                    stableRect = referenceInset,
+                    panelRect = visibleRect
+                )
+            )
+        menuPillOverlay = nextPill
+        return nextPill != previousPill
+    }
+
+    private fun resetHostAreaTrackingLocked() {
+        hasExplicitVisibleArea = false
+        hostVisibleRect = null
+        hostStableRect = null
+        observedShrunkHostVisibleRect = null
+        observedSplitPanelRect = null
+        hostBarsHidden = false
+        lastBarsHiddenAtNs = 0L
+        lastMenuPillHitRect = null
+        menuPillOverlay = MenuPillOverlayState()
+    }
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeTapRipple(): TapRippleState = if (tapRipple != null) tapRipple else TapRippleState()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeMenuPillOverlay(): MenuPillOverlayState =
+        if (menuPillOverlay != null) menuPillOverlay else MenuPillOverlayState()
+
+    private fun <T> runOnGlSync(block: () -> T): T? {
+        var result: T? = null
+        val thread = glThread
+        val handler = safeGlHandler()
+        if (thread != null && Thread.currentThread() === thread) {
+            result = block()
+        } else if (handler != null && thread?.isAlive == true) {
+            val latch = CountDownLatch(1)
+            val posted =
+                handler.post {
+                    try {
+                        result = block()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            if (!posted || !latch.await(SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                result = null
+            }
+        }
+        return result
+    }
+
+    private data class RenderConfig(
+        val snapshot: TransformSnapshot,
+        val quality: MirrorRenderQuality,
+        val cursor: CursorOverlayState,
+        val osd: OsdOverlayState,
+        val visualConfig: MirrorVisualConfig,
+        val tapRipple: TapRippleState,
+        val menuPill: MenuPillOverlayState,
+        val mediaPlaybackPacingActive: Boolean = false
+    )
+
+    internal companion object {
+        private const val TAG = "GlMirrorRenderer"
+        private const val GL_THREAD_NAME = "KeelGLThread"
+        private const val DEFAULT_SOURCE_WIDTH = 1080
+        private const val DEFAULT_SOURCE_HEIGHT = 2400
+        private const val DEFAULT_OSD_DURATION_MS = 1800L
+        private const val RIPPLE_FRAME_DELAY_MS = 16L
+        private const val MATRIX_SIZE = 16
+        private const val SYNC_TIMEOUT_MS = 1000L
+        internal const val MIN_FRAME_INTERVAL_NS = 16_666_666L
+        internal const val MENU_PILL_WAKE_GRACE_NS = 450_000_000L
+        private const val NANOS_PER_MS = 1_000_000L
+        private val RENDER_MESSAGE_TOKEN = Any()
+        private val OSD_EXPIRE_TOKEN = Any()
+        private const val VOID_CLEAR_RED = 0.027f
+        private const val VOID_CLEAR_GREEN = 0.031f
+        private const val VOID_CLEAR_BLUE = 0.039f
+        private const val VOID_CLEAR_ALPHA = 1f
+
+        internal fun resolveEffectiveMinFrameIntervalNs(
+            config: MirrorVisualConfig,
+            mediaPlaybackPacingActive: Boolean
+        ): Long = if (mediaPlaybackPacingActive && !(config.thermalEcoEnabled && config.thermalThrottled)) {
+            MIN_FRAME_INTERVAL_NS
+        } else {
+            config.effectiveFpsCap().frameIntervalNs
+        }
+
+        internal fun computePacingDelayMs(
+            hasFrame: Boolean,
+            lastFrameRenderNs: Long,
+            nowNs: Long,
+            minFrameIntervalNs: Long = MIN_FRAME_INTERVAL_NS
+        ): Long? {
+            val elapsedNs = if (hasFrame && lastFrameRenderNs != 0L) nowNs - lastFrameRenderNs else -1L
+            return if (elapsedNs in 0 until minFrameIntervalNs) {
+                ((minFrameIntervalNs - elapsedNs + NANOS_PER_MS - 1L) / NANOS_PER_MS).coerceAtLeast(1L)
+            } else {
+                null
+            }
+        }
+    }
+}

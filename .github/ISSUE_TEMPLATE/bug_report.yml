@@ -1,0 +1,116 @@
+name: Bug Report
+description: Report a bug, crash, or Android Auto compatibility issue in Keel Auto
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please fill in the environment details below so we can reproduce and diagnose the issue quickly.
+
+        > **Note:** If Keel Auto does not appear on your car screen on Android 14+, make sure you installed it using `adb install -r -i com.android.vending` or KingInstaller (see the [README](https://github.com/gabriel-1-meireles/keel-auto#installation-for-android-auto)).
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Keel Auto Version
+      description: Release tag or build version (e.g. v0.1.0-beta)
+      placeholder: "v0.1.0-beta"
+    validations:
+      required: true
+
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version & Phone Model
+      description: Your phone model and Android OS version
+      placeholder: "e.g. Pixel 8 Pro, Android 15 (AP3A)"
+    validations:
+      required: true
+
+  - type: input
+    id: android_auto_version
+    attributes:
+      label: Android Auto Version
+      description: Found in Settings -> Apps -> Android Auto
+      placeholder: "e.g. 13.4.645014-release"
+    validations:
+      required: true
+
+  - type: input
+    id: head_unit
+    attributes:
+      label: Car / Head Unit Model (or DHU)
+      description: Vehicle make/model/year, aftermarket head unit, or Desktop Head Unit (DHU) version, plus Wired vs Wireless AA
+      placeholder: "e.g. VW Golf 8 (MIB3, Wireless AA) or DHU 2.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation Method
+      description: How was the APK installed?
+      options:
+        - "ADB (adb install -i com.android.vending)"
+        - "KingInstaller"
+        - "Direct APK / File Manager / Obtainium"
+        - "F-Droid"
+        - "Built from source (Android Studio / Gradle)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode / Feature Used
+      description: Which part of Keel Auto was active when the bug occurred?
+      options:
+        - "Screen Mirroring"
+        - "Built-in Web Browser"
+        - "Local Media Player"
+        - "IPTV (M3U / Xtream)"
+        - "Car Dashboard / Launcher"
+        - "Phone Companion UI / Permissions"
+        - "App not appearing on Android Auto"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear, numbered steps to reproduce the issue
+      placeholder: |
+        1. Connect phone to Android Auto
+        2. Open Keel Auto and select ...
+        3. Tap ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logcat / Screenshots
+      description: Paste relevant `adb logcat` output (filtered for `keel`, `CarApp`, or `AndroidRuntime`) or attach screenshots. Please redact any personal URLs or IPTV credentials.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I have enabled Android Auto Developer Mode and Unknown Sources.
+          required: true
+        - label: I have removed any personal credentials or private IPTV playlist URLs from logs.
+          required: true

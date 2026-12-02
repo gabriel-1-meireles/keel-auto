@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KeelAuto" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+
+    <style name="CarAppTheme">
+        <item name="carColorPrimary">#00E5FF</item>
+        <item name="carColorPrimaryDark">#00ACC1</item>
+        <item name="carColorSecondary">#2DD4BF</item>
+        <item name="carColorSecondaryDark">#14B8A6</item>
+    </style>
+</resources>
