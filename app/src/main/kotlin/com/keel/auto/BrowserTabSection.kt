@@ -84,6 +84,7 @@ internal data class BrowserTabActions(
     val onToggleAdBlock: () -> Unit = {},
     val onToggleCookieBannerBlock: () -> Unit = {},
     val onToggleBackgroundAudio: () -> Unit = {},
+    val onToggleEcoMode: () -> Unit = {},
     val onTogglePrivateMode: () -> Unit = {},
     val onSelectSearchEngine: (BrowserSearchEngine) -> Unit = {},
     val onClearHistory: () -> Unit = {},
@@ -645,20 +646,32 @@ private fun BrowserToggleSettingsCard(
             onCheckedChange = { actions.onToggleCookieBannerBlock() }
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-        KeelToggleRow(
-            title = stringResource(R.string.browser_bg_audio),
-            hint = stringResource(R.string.browser_bg_audio_hint),
-            checked = browserState.isBackgroundAudioEnabled,
-            onCheckedChange = { actions.onToggleBackgroundAudio() }
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-        KeelToggleRow(
-            title = stringResource(R.string.browser_private_mode),
-            hint = stringResource(R.string.browser_private_mode_hint),
-            checked = browserState.isPrivateMode,
-            onCheckedChange = { actions.onTogglePrivateMode() }
-        )
+        BrowserExtraToggleRows(browserState = browserState, actions = actions)
     }
+}
+
+@Composable
+private fun BrowserExtraToggleRows(browserState: BrowserUiState, actions: BrowserTabActions) {
+    KeelToggleRow(
+        title = stringResource(R.string.browser_eco_mode),
+        hint = stringResource(R.string.browser_eco_mode_hint),
+        checked = browserState.isEcoModeEnabled,
+        onCheckedChange = { actions.onToggleEcoMode() }
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    KeelToggleRow(
+        title = stringResource(R.string.browser_bg_audio),
+        hint = stringResource(R.string.browser_bg_audio_hint),
+        checked = browserState.isBackgroundAudioEnabled,
+        onCheckedChange = { actions.onToggleBackgroundAudio() }
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    KeelToggleRow(
+        title = stringResource(R.string.browser_private_mode),
+        hint = stringResource(R.string.browser_private_mode_hint),
+        checked = browserState.isPrivateMode,
+        onCheckedChange = { actions.onTogglePrivateMode() }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

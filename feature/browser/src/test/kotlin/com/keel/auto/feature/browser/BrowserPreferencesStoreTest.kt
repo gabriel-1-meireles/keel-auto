@@ -22,6 +22,7 @@ class BrowserPreferencesStoreTest {
         assertEquals(BrowserUiState.DEFAULT_TEXT_ZOOM, initial.textZoom)
         assertFalse(initial.isDesktopMode)
         assertTrue(initial.isAdBlockEnabled)
+        assertFalse(initial.isEcoModeEnabled)
         assertEquals(BrowserSearchEngine.GOOGLE, initial.searchEngine)
         assertEquals(BrowserUiState.DEFAULT_HOME_URL, initial.lastUrl)
         assertTrue(initial.history.isEmpty())
@@ -29,6 +30,7 @@ class BrowserPreferencesStoreTest {
         assertEquals(175, store.saveTextZoom(300))
         store.saveDesktopMode(true)
         store.saveAdBlockEnabled(false)
+        store.saveEcoModeEnabled(true)
         store.saveSearchEngine(BrowserSearchEngine.DUCKDUCKGO)
         assertEquals("https://m.youtube.com/watch?v=1", store.saveLastUrl("m.youtube.com/watch?v=1"))
         assertNull(store.saveLastUrl("javascript:alert(1)"))
@@ -37,6 +39,7 @@ class BrowserPreferencesStoreTest {
         assertEquals(175, reloaded.textZoom)
         assertTrue(reloaded.isDesktopMode)
         assertFalse(reloaded.isAdBlockEnabled)
+        assertTrue(reloaded.isEcoModeEnabled)
         assertEquals(BrowserSearchEngine.DUCKDUCKGO, reloaded.searchEngine)
         assertEquals("https://m.youtube.com/watch?v=1", reloaded.lastUrl)
     }

@@ -80,6 +80,11 @@
     <string name="car_browser_bg_audio_title">Áudio em 2.º Plano</string>
     <string name="car_browser_bg_audio_on">Ativado ao trocar de modo</string>
     <string name="car_browser_bg_audio_off">Pausar ao trocar de modo</string>
+    <string name="car_browser_eco_mode_title">Modo Eco (720p / 30 fps)</string>
+    <string name="car_browser_eco_mode_on">Ativado (menor gasto de bateria)</string>
+    <string name="car_browser_eco_mode_off">Desativado (resolução e FPS nativos)</string>
+    <string name="car_browser_video_fullscreen_title">Vídeo em Ecrã Inteiro</string>
+    <string name="car_browser_video_fullscreen_desc">Expandir vídeo ativo para poupar GPU</string>
     <string name="car_browser_private_mode_title">Modo Privado</string>
     <string name="car_browser_private_mode_on">Ativado (sem histórico)</string>
     <string name="car_browser_private_mode_off">Desativado</string>

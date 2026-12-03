@@ -37,6 +37,9 @@ internal class BrowserPreferencesCoordinator(
     private var backgroundAudioMutated = false
 
     @Volatile
+    private var ecoModeMutated = false
+
+    @Volatile
     private var allowlistMutated = false
 
     @Volatile
@@ -178,6 +181,22 @@ internal class BrowserPreferencesCoordinator(
         }
     }
 
+    fun setEcoModeEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            ecoModeMutated = true
+            runPrefsSafely("save ecoMode", Unit) { preferencesStore.saveEcoModeEnabled(enabled) }
+            uiState.update { it.copy(isEcoModeEnabled = enabled) }
+        }
+    }
+
+    fun toggleEcoMode(): Boolean = synchronized(lock) {
+        ecoModeMutated = true
+        val updated = !uiState.value.isEcoModeEnabled
+        runPrefsSafely("save ecoMode", Unit) { preferencesStore.saveEcoModeEnabled(updated) }
+        uiState.update { it.copy(isEcoModeEnabled = updated) }
+        updated
+    }
+
     fun toggleHostAllowlist(host: String): Set<String> = synchronized(lock) {
         allowlistMutated = true
         val current = uiState.value.adBlockAllowlist
@@ -257,9 +276,12 @@ internal class BrowserPreferencesCoordinator(
             if (cookieBannerMutated) current.isCookieBannerBlockEnabled else initial.isCookieBannerBlockEnabled
         val bgAudio =
             if (backgroundAudioMutated) current.isBackgroundAudioEnabled else initial.isBackgroundAudioEnabled
+        val ecoMode =
+            if (ecoModeMutated) current.isEcoModeEnabled else initial.isEcoModeEnabled
         return current.copy(
             isCookieBannerBlockEnabled = cookieEnabled,
             isBackgroundAudioEnabled = bgAudio,
+            isEcoModeEnabled = ecoMode,
             adBlockAllowlist = if (allowlistMutated) current.adBlockAllowlist else initial.adBlockAllowlist,
             siteOverrides = if (siteOverridesMutated) current.siteOverrides else initial.siteOverrides
         )

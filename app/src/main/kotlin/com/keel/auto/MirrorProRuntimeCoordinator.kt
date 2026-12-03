@@ -11,6 +11,7 @@ import com.keel.auto.core.mirroring.MirrorCaptureMode
 import com.keel.auto.core.mirroring.MirrorFpsCap
 import com.keel.auto.core.mirroring.MirrorOverscanMargins
 import com.keel.auto.core.mirroring.MirrorRotation
+import com.keel.auto.core.mirroring.MirrorThermalLevel
 import com.keel.auto.core.mirroring.MirrorViewportMode
 import com.keel.auto.core.mirroring.MirrorVisualConfig
 import com.keel.auto.core.mirroring.MirroringRuntime
@@ -22,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -77,6 +80,7 @@ internal class MirrorProRuntimeCoordinator(
 
     fun applyInitialToRenderer(renderer: GlMirrorRenderer) {
         val seed = initialVisualConfig
+        val initialIdle = MirroringRuntime.deviceLocked.value || !MirroringRuntime.capturedContentVisible.value
         renderer.updateVisualConfig { current ->
             current.copy(
                 cropSystemBars = seed.cropSystemBars,
@@ -89,7 +93,9 @@ internal class MirrorProRuntimeCoordinator(
                 viewportMode = seed.viewportMode,
                 brightnessBoost = seed.brightnessBoost,
                 privacyCurtainActive = MirroringRuntime.privacyCurtainActive.value,
-                thermalThrottled = MirroringRuntime.thermalThrottled.value
+                thermalThrottled = MirroringRuntime.thermalThrottled.value,
+                thermalLevel = MirroringRuntime.thermalLevel.value,
+                idleCapturePacing = initialIdle
             )
         }
         startRuntimeObservers(renderer)
@@ -204,6 +210,7 @@ internal class MirrorProRuntimeCoordinator(
     fun setThermalEcoEnabled(enabled: Boolean): Boolean {
         preferencesStore.saveThermalEcoEnabled(enabled)
         rendererProvider().setThermalEcoEnabled(enabled)
+        MirroringRuntime.requestCaptureSizeRefresh()
         return enabled
     }
 
@@ -295,12 +302,23 @@ internal class MirrorProRuntimeCoordinator(
         MirroringRuntime.privacyCurtainActive.drop(1).onEach { active ->
             renderer.setPrivacyCurtain(active)
         }.launchIn(scope)
-        MirroringRuntime.thermalThrottled.drop(1).onEach { throttled ->
-            renderer.setThermalThrottled(throttled)
-            if (throttled && renderer.visualConfig.value.thermalEcoEnabled) {
-                renderer.showOsd("Eco térmico: 30 FPS")
+        MirroringRuntime.thermalLevel.drop(1).onEach { level ->
+            renderer.setThermalLevel(level)
+            if (renderer.visualConfig.value.thermalEcoEnabled) {
+                when (level) {
+                    MirrorThermalLevel.LIGHT -> renderer.showOsd("Eco térmico: 30 FPS")
+                    MirrorThermalLevel.MODERATE_OR_HIGHER -> renderer.showOsd("Eco térmico intenso: 30 FPS · HD")
+                    MirrorThermalLevel.NONE -> Unit
+                }
             }
         }.launchIn(scope)
+        combine(
+            MirroringRuntime.deviceLocked,
+            MirroringRuntime.capturedContentVisible
+        ) { locked, visible -> locked || !visible }
+            .distinctUntilChanged()
+            .onEach { idle -> renderer.setIdleCapturePacing(idle) }
+            .launchIn(scope)
         MirroringRuntime.capturedContentVisible.drop(1).onEach { visible ->
             if (!visible) {
                 renderer.showOsd("App capturada oculta")

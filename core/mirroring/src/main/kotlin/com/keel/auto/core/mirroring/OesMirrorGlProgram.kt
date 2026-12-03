@@ -149,8 +149,6 @@ internal class OesMirrorGlProgram {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         if (applyVisibleScissor(snapshot)) {
-            GLES20.glClearColor(CLEAR_RED, CLEAR_GREEN, CLEAR_BLUE, CLEAR_ALPHA)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             val effectiveOsd =
                 if (osdOverlay.visible) {
                     osdOverlay
@@ -173,16 +171,31 @@ internal class OesMirrorGlProgram {
         fullCoverage: Boolean
     ) {
         if (visualConfig.ambientPillarboxEnabled && !fullCoverage) {
-            val ambientHandles = ensureProgram(MirrorRenderQuality.BALANCED)
-            if (ambientHandles != null) {
+            drawAmbientPillarbox(snapshot, texMatrix, visualConfig)
+        }
+        bindAndDrawOesQuad(
+            QuadDrawParams(handles, snapshot, snapshot.drawnRect, texMatrix, visualConfig, 0f)
+        )
+    }
+
+    private fun drawAmbientPillarbox(
+        snapshot: TransformSnapshot,
+        texMatrix: FloatArray,
+        visualConfig: MirrorVisualConfig
+    ) {
+        val strips = computePillarboxStrips(snapshot.visibleRect, snapshot.drawnRect)
+        val ambientHandles = if (strips.isNotEmpty()) ensureProgram(MirrorRenderQuality.BALANCED) else null
+        if (ambientHandles == null) {
+            return
+        }
+        for (strip in strips) {
+            if (applyRectScissor(strip, snapshot.carSurfaceWidth, snapshot.carSurfaceHeight)) {
                 bindAndDrawOesQuad(
                     QuadDrawParams(ambientHandles, snapshot, snapshot.visibleRect, texMatrix, visualConfig, 1f)
                 )
             }
         }
-        bindAndDrawOesQuad(
-            QuadDrawParams(handles, snapshot, snapshot.drawnRect, texMatrix, visualConfig, 0f)
-        )
+        applyVisibleScissor(snapshot)
     }
 
     private fun drawOverlays(
@@ -301,17 +314,22 @@ internal class OesMirrorGlProgram {
         return visibleCovers && drawnCovers
     }
 
-    private fun applyVisibleScissor(snapshot: TransformSnapshot): Boolean {
-        val visible = snapshot.visibleRect
-        val scissorX = visible.left.roundToInt().coerceIn(0, snapshot.carSurfaceWidth)
-        val scissorW = (visible.right - visible.left).roundToInt().coerceAtLeast(0)
-        val scissorH = (visible.bottom - visible.top).roundToInt().coerceAtLeast(0)
-        val scissorY = (snapshot.carSurfaceHeight - visible.bottom.roundToInt()).coerceIn(0, snapshot.carSurfaceHeight)
+    private fun applyVisibleScissor(snapshot: TransformSnapshot): Boolean =
+        applyRectScissor(snapshot.visibleRect, snapshot.carSurfaceWidth, snapshot.carSurfaceHeight)
+
+    private fun applyRectScissor(rect: ViewportRect, surfaceWidth: Int, surfaceHeight: Int): Boolean {
+        val leftPx = rect.left.roundToInt().coerceIn(0, surfaceWidth)
+        val rightPx = rect.right.roundToInt().coerceIn(leftPx, surfaceWidth)
+        val topPx = rect.top.roundToInt().coerceIn(0, surfaceHeight)
+        val bottomPx = rect.bottom.roundToInt().coerceIn(topPx, surfaceHeight)
+        val scissorW = rightPx - leftPx
+        val scissorH = bottomPx - topPx
+        val scissorY = surfaceHeight - bottomPx
         if (scissorW <= 0 || scissorH <= 0) {
             return false
         }
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
-        GLES20.glScissor(scissorX, scissorY, scissorW, scissorH)
+        GLES20.glScissor(leftPx, scissorY, scissorW, scissorH)
         return true
     }
 
@@ -478,7 +496,36 @@ internal class OesMirrorGlProgram {
         private const val CLEAR_BLUE = 0.07f
         private const val CLEAR_ALPHA = 1.0f
         private const val FULL_COVERAGE_EPSILON = 0.01f
+        private const val STRIP_EPSILON = 0.5f
         internal const val PRIVACY_CURTAIN_OSD_TEXT = "Privacidade ativa — imagem oculta"
+
+        /** Computes non-overlapping exposed pillarbox/letterbox strips around [drawn] inside [visible]. */
+        internal fun computePillarboxStrips(visible: ViewportRect, drawn: ViewportRect): List<ViewportRect> {
+            if (visible.width() <= STRIP_EPSILON || visible.height() <= STRIP_EPSILON) {
+                return emptyList()
+            }
+            val clampedLeft = drawn.left.coerceIn(visible.left, visible.right)
+            val clampedRight = drawn.right.coerceIn(clampedLeft, visible.right)
+            val clampedTop = drawn.top.coerceIn(visible.top, visible.bottom)
+            val clampedBottom = drawn.bottom.coerceIn(clampedTop, visible.bottom)
+            val strips = ArrayList<ViewportRect>(QUAD_VERTICES)
+            if (clampedLeft - visible.left > STRIP_EPSILON) {
+                strips.add(ViewportRect(visible.left, visible.top, clampedLeft, visible.bottom))
+            }
+            if (visible.right - clampedRight > STRIP_EPSILON) {
+                strips.add(ViewportRect(clampedRight, visible.top, visible.right, visible.bottom))
+            }
+            val centerWidth = clampedRight - clampedLeft
+            if (centerWidth > STRIP_EPSILON) {
+                if (clampedTop - visible.top > STRIP_EPSILON) {
+                    strips.add(ViewportRect(clampedLeft, visible.top, clampedRight, clampedTop))
+                }
+                if (visible.bottom - clampedBottom > STRIP_EPSILON) {
+                    strips.add(ViewportRect(clampedLeft, clampedBottom, clampedRight, visible.bottom))
+                }
+            }
+            return strips
+        }
 
         private const val BALANCED_VERTEX_SHADER =
             """
@@ -498,16 +545,16 @@ internal class OesMirrorGlProgram {
         internal const val BALANCED_FRAGMENT_SHADER =
             """
             #extension GL_OES_EGL_image_external : require
-            #ifdef GL_FRAGMENT_PRECISION_HIGH
-            precision highp float;
-            #else
             precision mediump float;
-            #endif
             uniform samplerExternalOES uTexture;
             uniform float uNightFilter;
             uniform float uAmbientMode;
             uniform vec2 uBrightnessBoost;
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            varying highp vec2 vTexCoord;
+            #else
             varying vec2 vTexCoord;
+            #endif
             void main() {
                 vec3 color;
                 if (uAmbientMode > 0.5) {
@@ -544,13 +591,17 @@ internal class OesMirrorGlProgram {
             varying vec2 vDstStepY;
             varying vec2 vSrcStepX;
             varying vec2 vSrcStepY;
+            varying float vMinScale;
             void main() {
                 vec2 zeroToTwo = (aPosition / uResolution) * 2.0;
                 vec2 clipSpace = zeroToTwo - 1.0;
                 gl_Position = vec4(clipSpace.x, -clipSpace.y, 0.0, 1.0);
                 vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+                vec2 safeSource = max(uSourceSize, vec2(1.0));
+                vec2 scaleRatio = uDrawnSize / safeSource;
+                vMinScale = min(scaleRatio.x, scaleRatio.y);
                 vec2 invDrawn = 1.0 / max(uDrawnSize, vec2(1.0));
-                vec2 invSource = 1.0 / max(uSourceSize, vec2(1.0));
+                vec2 invSource = 1.0 / safeSource;
                 vDstStepX = (uTexMatrix * vec4(invDrawn.x, 0.0, 0.0, 0.0)).xy;
                 vDstStepY = (uTexMatrix * vec4(0.0, invDrawn.y, 0.0, 0.0)).xy;
                 vSrcStepX = (uTexMatrix * vec4(invSource.x, 0.0, 0.0, 0.0)).xy;
@@ -561,27 +612,28 @@ internal class OesMirrorGlProgram {
         internal const val SHARP_FRAGMENT_SHADER =
             """
             #extension GL_OES_EGL_image_external : require
-            #ifdef GL_FRAGMENT_PRECISION_HIGH
-            precision highp float;
-            #else
             precision mediump float;
-            #endif
             uniform samplerExternalOES uTexture;
-            uniform vec2 uSourceSize;
-            uniform vec2 uDrawnSize;
             uniform float uNightFilter;
             uniform vec2 uBrightnessBoost;
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            varying highp vec2 vTexCoord;
+            varying highp vec2 vDstStepX;
+            varying highp vec2 vDstStepY;
+            varying highp vec2 vSrcStepX;
+            varying highp vec2 vSrcStepY;
+            #else
             varying vec2 vTexCoord;
             varying vec2 vDstStepX;
             varying vec2 vDstStepY;
             varying vec2 vSrcStepX;
             varying vec2 vSrcStepY;
+            #endif
+            varying float vMinScale;
             const vec3 LUMA_WEIGHTS = vec3(0.299, 0.587, 0.114);
             void main() {
-                vec2 scaleRatio = uDrawnSize / max(uSourceSize, vec2(1.0));
-                float minScale = min(scaleRatio.x, scaleRatio.y);
                 vec3 color;
-                if (minScale < 0.85) {
+                if (vMinScale < 0.85) {
                     vec3 center = texture2D(uTexture, vTexCoord).rgb;
                     vec2 o1 = vDstStepX * 0.5 + vDstStepY * 0.25;
                     vec2 o2 = vDstStepX * -0.25 + vDstStepY * 0.5;

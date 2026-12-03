@@ -1,0 +1,5 @@
+v0.1.1-beta — Battery, Thermal & Browser Video Handoff:
+- Adaptive mirroring capture (up to 62% fewer pixels in Balanced mode) with hot-resize
+- Lower-power mediump GL shaders, scissored ambient pillarbox, 0-FPS privacy curtain, 15-FPS idle pacing, and 2-tier thermal eco
+- Car Browser background pause, optional Eco Mode (720p/30fps), video fullscreen, and 1-tap ExoPlayer stream handoff (incl. proxy streams)
+- Fixed IPTV pool eviction crash and added EN/PT localization

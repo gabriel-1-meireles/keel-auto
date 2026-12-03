@@ -11,6 +11,7 @@ data class BrowserPreferences(
     val isAdBlockEnabled: Boolean = true,
     val isCookieBannerBlockEnabled: Boolean = true,
     val isBackgroundAudioEnabled: Boolean = false,
+    val isEcoModeEnabled: Boolean = false,
     val adBlockAllowlist: Set<String> = emptySet(),
     val siteOverrides: Map<String, BrowserSiteOverride> = emptyMap(),
     val searchEngine: BrowserSearchEngine = BrowserSearchEngine.GOOGLE,
@@ -39,6 +40,7 @@ class BrowserPreferencesStore(context: Context) {
         val isAdBlockEnabled = prefs.getBoolean(KEY_AD_BLOCK_ENABLED, true)
         val isCookieBannerBlockEnabled = prefs.getBoolean(KEY_COOKIE_BANNER_BLOCK_ENABLED, true)
         val isBackgroundAudioEnabled = prefs.getBoolean(KEY_BACKGROUND_AUDIO_ENABLED, false)
+        val isEcoModeEnabled = prefs.getBoolean(KEY_ECO_MODE_ENABLED, false)
         val adBlockAllowlist =
             prefs.getString(KEY_AD_BLOCK_ALLOWLIST_JSON, null)
                 ?.takeIf { it.isNotBlank() }
@@ -66,6 +68,7 @@ class BrowserPreferencesStore(context: Context) {
             isAdBlockEnabled = isAdBlockEnabled,
             isCookieBannerBlockEnabled = isCookieBannerBlockEnabled,
             isBackgroundAudioEnabled = isBackgroundAudioEnabled,
+            isEcoModeEnabled = isEcoModeEnabled,
             adBlockAllowlist = adBlockAllowlist,
             siteOverrides = siteOverrides,
             searchEngine = searchEngine,
@@ -99,6 +102,11 @@ class BrowserPreferencesStore(context: Context) {
     /** Persists optional web background-audio preference across mode switches. */
     fun saveBackgroundAudioEnabled(enabled: Boolean) {
         preferences?.edit()?.putBoolean(KEY_BACKGROUND_AUDIO_ENABLED, enabled)?.apply()
+    }
+
+    /** Persists opt-in Browser Eco Mode (720p viewport + 30 fps GL pacing) preference. */
+    fun saveEcoModeEnabled(enabled: Boolean) {
+        preferences?.edit()?.putBoolean(KEY_ECO_MODE_ENABLED, enabled)?.apply()
     }
 
     /** Persists normalized per-domain ad-block allowlist hosts. */
@@ -191,6 +199,7 @@ class BrowserPreferencesStore(context: Context) {
         const val KEY_AD_BLOCK_ENABLED = "ad_block_enabled"
         const val KEY_COOKIE_BANNER_BLOCK_ENABLED = "cookie_banner_block_enabled"
         const val KEY_BACKGROUND_AUDIO_ENABLED = "background_audio_enabled"
+        const val KEY_ECO_MODE_ENABLED = "eco_mode_enabled"
         const val KEY_AD_BLOCK_ALLOWLIST_JSON = "ad_block_allowlist_json"
         const val KEY_SITE_OVERRIDES_JSON = "site_overrides_json"
         const val KEY_SEARCH_ENGINE = "search_engine"

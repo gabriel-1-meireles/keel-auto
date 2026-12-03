@@ -278,7 +278,16 @@ class MediaPlayerController(
     }
 
     /** Validates [uri] against `http`/`https`/`content`/`file` (INV-MP-01) and starts playback. */
-    fun playUri(uri: String, title: String = ""): Boolean {
+    @Suppress("LongParameterList")
+    fun playUri(
+        uri: String,
+        title: String = "",
+        userAgent: String = "",
+        referer: String = "",
+        origin: String = "",
+        cookie: String = "",
+        mimeType: String = ""
+    ): Boolean {
         val (cleanUri, pipeHeaders) = M3uPlaylistParser.splitPipeHeaders(uri.trim())
         return if (!M3uPlaylistParser.isValidMediaUri(cleanUri)) {
             _uiState.update { it.copy(status = MediaPlayerStatus.ERROR, errorMessage = INVALID_URI_ERROR) }
@@ -289,9 +298,11 @@ class MediaPlayerController(
                     id = M3uPlaylistParser.stableIdFor(cleanUri),
                     title = title.ifBlank { cleanUri },
                     uri = cleanUri,
-                    userAgent = pipeHeaders.userAgent,
-                    referer = pipeHeaders.referer,
-                    origin = pipeHeaders.origin
+                    userAgent = sanitizeHeaderValue(userAgent).ifBlank { pipeHeaders.userAgent },
+                    referer = sanitizeHeaderValue(referer).ifBlank { pipeHeaders.referer },
+                    origin = sanitizeHeaderValue(origin).ifBlank { pipeHeaders.origin },
+                    cookie = StreamHeaderRegistry.sanitizeCookieHeader(cookie),
+                    mimeType = sanitizeHeaderValue(mimeType)
                 )
             setQueueAndPlay(listOf(item), startIndex = 0)
         }

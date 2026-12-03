@@ -13,8 +13,44 @@ data class CaptureSize(val width: Int, val height: Int, val densityDpi: Int)
 object CaptureDimensions {
     const val DEFAULT_MAX_DIMENSION = 1920
     const val MIN_DYNAMIC_MAX_DIMENSION = 1280
+    const val MIN_BALANCED_MAX_DIMENSION = 960
+    const val THERMAL_MAX_DIMENSION = 1280
+    const val SHARP_SUPERSAMPLE_FACTOR = 1.5f
     const val MIN_DIMENSION = 2
     const val DEFAULT_DENSITY_DPI = 320
+
+    @Suppress("LongParameterList")
+    fun computeForQuality(
+        displayWidth: Int,
+        displayHeight: Int,
+        densityDpi: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        quality: MirrorRenderQuality,
+        thermalSevereOrModerate: Boolean = false,
+        maxDimension: Int = DEFAULT_MAX_DIMENSION
+    ): CaptureSize {
+        val boundedMax =
+            if (thermalSevereOrModerate && maxDimension >= MIN_DIMENSION) {
+                minOf(maxDimension, THERMAL_MAX_DIMENSION)
+            } else {
+                maxDimension
+            }
+        val effectiveMax =
+            if (targetWidth > 0 && targetHeight > 0 && boundedMax >= MIN_DIMENSION) {
+                val targetMax = max(targetWidth, targetHeight)
+                val desiredMax =
+                    if (thermalSevereOrModerate || quality == MirrorRenderQuality.BALANCED) {
+                        max(targetMax, MIN_BALANCED_MAX_DIMENSION)
+                    } else {
+                        max((targetMax * SHARP_SUPERSAMPLE_FACTOR).roundToInt(), MIN_DYNAMIC_MAX_DIMENSION)
+                    }
+                desiredMax.coerceIn(MIN_DIMENSION, boundedMax)
+            } else {
+                boundedMax
+            }
+        return compute(displayWidth, displayHeight, densityDpi, effectiveMax)
+    }
 
     @Suppress("LongParameterList")
     fun computeForTarget(

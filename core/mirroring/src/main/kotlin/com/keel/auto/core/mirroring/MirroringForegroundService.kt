@@ -46,7 +46,15 @@ class MirroringForegroundService : Service() {
 
     private val thermalListener =
         PowerManager.OnThermalStatusChangedListener { status ->
-            MirroringRuntime.setThermalThrottled(status >= PowerManager.THERMAL_STATUS_MODERATE)
+            val previous = MirroringRuntime.thermalLevel.value
+            val next = mapThermalStatus(status)
+            MirroringRuntime.setThermalLevel(next)
+            val crossedModerateBoundary =
+                (previous == MirrorThermalLevel.MODERATE_OR_HIGHER) !=
+                    (next == MirrorThermalLevel.MODERATE_OR_HIGHER)
+            if (crossedModerateBoundary) {
+                virtualDisplayController?.refreshCaptureSize()
+            }
         }
 
     private val screenLockReceiver =
@@ -162,6 +170,9 @@ class MirroringForegroundService : Service() {
                 onResume = {
                     mainHandler.removeCallbacks(pausedIdleAutoStopRunnable)
                     controller.resumeOutput()
+                },
+                onRefreshCaptureSize = {
+                    mainHandler.post { controller.refreshCaptureSize() }
                 }
             )
         val captureSize = controller.start(projection)
@@ -243,9 +254,7 @@ class MirroringForegroundService : Service() {
             runCatching {
                 powerManager.addThermalStatusListener(mainExecutor, thermalListener)
                 thermalListenerRegistered = true
-                MirroringRuntime.setThermalThrottled(
-                    powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
-                )
+                MirroringRuntime.setThermalLevel(mapThermalStatus(powerManager.currentThermalStatus))
             }.onFailure { error -> Log.w(TAG, "Failed to register thermal status listener", error) }
         }
 
@@ -267,6 +276,12 @@ class MirroringForegroundService : Service() {
                 screenLockReceiverRegistered = true
             }.onFailure { error -> Log.w(TAG, "Failed to register screen lock receiver", error) }
         }
+    }
+
+    private fun mapThermalStatus(status: Int): MirrorThermalLevel = when {
+        status >= PowerManager.THERMAL_STATUS_MODERATE -> MirrorThermalLevel.MODERATE_OR_HIGHER
+        status >= PowerManager.THERMAL_STATUS_LIGHT -> MirrorThermalLevel.LIGHT
+        else -> MirrorThermalLevel.NONE
     }
 
     private fun unregisterSystemMonitors() {

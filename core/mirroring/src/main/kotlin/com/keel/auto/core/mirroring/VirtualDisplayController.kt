@@ -118,6 +118,11 @@ class VirtualDisplayController(context: Context) {
         }
     }
 
+    /** Recalculates capture dimensions (e.g., on quality or thermal change) and hot-resizes if needed. */
+    fun refreshCaptureSize() {
+        applyResize(computeCurrentCaptureSize())
+    }
+
     /**
      * Handles Android 14+ single-app or captured content dimension changes via VirtualDisplay.resize
      * without recreating MediaProjection, preserving INV-MIR-06 capping and even alignment.
@@ -129,14 +134,21 @@ class VirtualDisplayController(context: Context) {
         val densityDpi =
             synchronized(lock) { currentCaptureSize?.densityDpi }
                 ?: readDisplayMetrics(displayManager?.getDisplay(Display.DEFAULT_DISPLAY)).densityDpi
-        val targetDimensions = MirroringRuntime.getInputSink()?.targetOutputDimensions()
+        val sink = MirroringRuntime.getInputSink()
+        val targetDimensions = sink?.targetOutputDimensions()
+        val quality = sink?.currentRenderQuality() ?: MirrorRenderQuality.BALANCED
+        val thermalModerateOrHigher =
+            (sink?.isThermalEcoEnabled() ?: true) &&
+                MirroringRuntime.thermalLevel.value == MirrorThermalLevel.MODERATE_OR_HIGHER
         val nextSize =
-            CaptureDimensions.computeForTarget(
+            CaptureDimensions.computeForQuality(
                 displayWidth = width,
                 displayHeight = height,
                 densityDpi = densityDpi,
                 targetWidth = targetDimensions?.first ?: 0,
-                targetHeight = targetDimensions?.second ?: 0
+                targetHeight = targetDimensions?.second ?: 0,
+                quality = quality,
+                thermalSevereOrModerate = thermalModerateOrHigher
             )
         applyResize(nextSize)
     }
@@ -182,13 +194,20 @@ class VirtualDisplayController(context: Context) {
     private fun computeCurrentCaptureSize(): CaptureSize {
         val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         val metrics = readDisplayMetrics(defaultDisplay)
-        val targetDimensions = MirroringRuntime.getInputSink()?.targetOutputDimensions()
-        return CaptureDimensions.computeForTarget(
+        val sink = MirroringRuntime.getInputSink()
+        val targetDimensions = sink?.targetOutputDimensions()
+        val quality = sink?.currentRenderQuality() ?: MirrorRenderQuality.BALANCED
+        val thermalModerateOrHigher =
+            (sink?.isThermalEcoEnabled() ?: true) &&
+                MirroringRuntime.thermalLevel.value == MirrorThermalLevel.MODERATE_OR_HIGHER
+        return CaptureDimensions.computeForQuality(
             displayWidth = metrics.widthPixels,
             displayHeight = metrics.heightPixels,
             densityDpi = metrics.densityDpi,
             targetWidth = targetDimensions?.first ?: 0,
-            targetHeight = targetDimensions?.second ?: 0
+            targetHeight = targetDimensions?.second ?: 0,
+            quality = quality,
+            thermalSevereOrModerate = thermalModerateOrHigher
         )
     }
 

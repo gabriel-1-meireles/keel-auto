@@ -51,6 +51,7 @@ class OffscreenBrowserController(context: Context) {
     @Volatile
     private var tabLock: Any? = Any()
     private val attachGeneration = AtomicLong(0L)
+    private val presentationGeneration = AtomicLong(0L)
     private val released = AtomicBoolean(false)
     private var ioExecutor: ExecutorService? = null
 
@@ -429,6 +430,14 @@ class OffscreenBrowserController(context: Context) {
         setBackgroundAudioEnabled(!_uiState.value.isBackgroundAudioEnabled)
     }
 
+    /** Enables or disables opt-in Browser Eco Mode (`720p` viewport cap + `30 fps` GL pacing). */
+    fun setEcoModeEnabled(enabled: Boolean) {
+        prefsCoord().setEcoModeEnabled(enabled)
+    }
+
+    /** Toggles opt-in Browser Eco Mode (`720p` viewport cap + `30 fps` GL pacing) and returns the new state. */
+    fun toggleEcoMode(): Boolean = prefsCoord().toggleEcoMode()
+
     /** Enables or disables private mode (suppressing history and `lastUrl` persistence while active). */
     fun setPrivateMode(enabled: Boolean) {
         _uiState.update { it.copy(isPrivateMode = enabled) }
@@ -516,6 +525,16 @@ class OffscreenBrowserController(context: Context) {
         synchronized(lock) { presentation }?.dispatchMediaCommand(command)
     }
 
+    /** Requests native fullscreen on the active HTML5 `<video>` element to eliminate surrounding DOM compositing. */
+    fun enterVideoFullscreen() {
+        dispatchMediaCommand(BrowserMediaCommand.EnterFullscreen)
+    }
+
+    /** Force-pauses active web video/audio and WebView timers prior to Media Player handoff. */
+    fun pauseForStreamHandoff() {
+        synchronized(lock) { presentation }?.pauseActiveMediaForHandoff()
+    }
+
     /** Adjusts active HTML5 web media in response to Android Auto audio focus ducking/loss/gain. */
     fun onAudioFocusChanged(ducked: Boolean, paused: Boolean) {
         val activePresentation = synchronized(lock) { presentation } ?: return
@@ -588,6 +607,14 @@ class OffscreenBrowserController(context: Context) {
     }
 
     /**
+     * Suspends the `VirtualDisplay` output surface and pauses WebView timers when the car display
+     * surface detaches (e.g. user switches to Maps on Android Auto), keeping live tabs warm for resume.
+     */
+    fun suspendOutputSurface() {
+        detachFromSink(destroyWebViews = false)
+    }
+
+    /**
      * Suspends the `VirtualDisplay` surface on mode switches while preserving live `WebView` +
      * `Presentation` state, or permanently tears them down when [destroyWebViews] is `true`.
      */
@@ -623,8 +650,9 @@ class OffscreenBrowserController(context: Context) {
         }
     }
 
-    private fun buildAttachParams(createdDisplay: VirtualDisplay, generation: Long): PresentationAttachParams =
-        PresentationAttachParams(
+    private fun buildAttachParams(createdDisplay: VirtualDisplay, generation: Long): PresentationAttachParams {
+        val presGen = presentationGeneration.incrementAndGet()
+        return PresentationAttachParams(
             context = appContext,
             display = createdDisplay.display,
             generation = generation,
@@ -635,35 +663,30 @@ class OffscreenBrowserController(context: Context) {
             uiState = _uiState,
             getPresentation = { presentation },
             setPresentation = { presentation = it },
-            callbacks = buildPresentationCallbacks(generation),
+            callbacks = buildPresentationCallbacks(presGen),
             buildSpeedDialHtml = ::buildSpeedDialHtml
         )
+    }
 
-    private fun buildPresentationCallbacks(generation: Long): CarWebPresentationCallbacks = CarWebPresentationCallbacks(
+    private fun buildPresentationCallbacks(presGen: Long): CarWebPresentationCallbacks = CarWebPresentationCallbacks(
         onStateUpdate = ::handleWebStateUpdate,
         onInputRequested = { request ->
-            if (!released.get() && attachGeneration.get() == generation) {
+            if (!released.get() && presentationGeneration.get() == presGen) {
                 _uiState.update { it.copy(activeInputRequest = request) }
             }
         },
         onAdBlocked = {
-            if (!released.get() && attachGeneration.get() == generation) {
+            if (!released.get() && presentationGeneration.get() == presGen) {
                 _uiState.update { it.copy(blockedAdCount = it.blockedAdCount + 1) }
             }
         },
         onStreamDetected = { tabId, stream ->
-            if (!released.get() && attachGeneration.get() == generation) {
-                synchronized(tabSyncLock()) {
-                    val manager = tabs()
-                    manager.updateTab(tabId) { it.copy(detectedStream = stream) }
-                    if (manager.activeTabId() == tabId) {
-                        _uiState.update { it.copy(detectedStream = stream) }
-                    }
-                }
+            if (!released.get() && presentationGeneration.get() == presGen) {
+                applyDetectedStreamUpdate(tabSyncLock(), ::tabs, _uiState, tabId, stream)
             }
         },
         onMediaStateUpdated = { mediaState ->
-            if (!released.get() && attachGeneration.get() == generation) {
+            if (!released.get() && presentationGeneration.get() == presGen) {
                 _uiState.update { it.copy(webMediaState = mediaState) }
             }
         }
@@ -757,8 +780,10 @@ class OffscreenBrowserController(context: Context) {
         const val DEFAULT_DPI = 160
         const val MIN_VIEWPORT_WIDTH = 640
         const val MAX_VIEWPORT_WIDTH = 1920
+        const val ECO_MAX_VIEWPORT_WIDTH = 1280
         const val MIN_VIEWPORT_HEIGHT = 360
         const val MAX_VIEWPORT_HEIGHT = 1080
+        const val ECO_MAX_VIEWPORT_HEIGHT = 720
 
         private const val DUCK_VOLUME = 0.25f
         private const val FULL_VOLUME = 1.0f
@@ -766,8 +791,9 @@ class OffscreenBrowserController(context: Context) {
         fun computeTargetViewport(
             visibleWidth: Int,
             visibleHeight: Int,
-            densityDpi: Int = DEFAULT_DPI
-        ): BrowserViewport = computeBoundedBrowserViewport(visibleWidth, visibleHeight, densityDpi)
+            densityDpi: Int = DEFAULT_DPI,
+            ecoMode: Boolean = false
+        ): BrowserViewport = computeBoundedBrowserViewport(visibleWidth, visibleHeight, densityDpi, ecoMode)
     }
 }
 
@@ -859,6 +885,36 @@ private fun resolveInvalidUrlMessageFrom(context: Context): String = try {
     FALLBACK_INVALID_URL_MSG
 }
 
+private fun applyDetectedStreamUpdate(
+    tabLock: Any,
+    tabManagerProvider: () -> BrowserTabManager,
+    uiState: MutableStateFlow<BrowserUiState>,
+    tabId: String,
+    stream: BrowserDetectedStream
+) {
+    val activeSnapshot = uiState.value
+    if (activeSnapshot.activeTabId == tabId &&
+        !BrowserStreamDetector.shouldReplace(activeSnapshot.detectedStream, stream)
+    ) {
+        return
+    }
+    synchronized(tabLock) {
+        val manager = tabManagerProvider()
+        var replaced = false
+        manager.updateTab(tabId) { current ->
+            if (BrowserStreamDetector.shouldReplace(current.detectedStream, stream)) {
+                replaced = true
+                current.copy(detectedStream = stream)
+            } else {
+                current
+            }
+        }
+        if (replaced && manager.activeTabId() == tabId) {
+            uiState.update { it.copy(detectedStream = stream) }
+        }
+    }
+}
+
 private fun applyTabSnapshotUpdate(
     manager: BrowserTabManager,
     snapshot: WebPageStateSnapshot,
@@ -904,7 +960,12 @@ private fun syncHydratedPresentationTo(
     }
 }
 
-private fun computeBoundedBrowserViewport(visibleWidth: Int, visibleHeight: Int, densityDpi: Int): BrowserViewport {
+private fun computeBoundedBrowserViewport(
+    visibleWidth: Int,
+    visibleHeight: Int,
+    densityDpi: Int,
+    ecoMode: Boolean = false
+): BrowserViewport {
     val safeDpi = if (densityDpi > 0) densityDpi else OffscreenBrowserController.DEFAULT_DPI
     if (visibleWidth <= 0 || visibleHeight <= 0) {
         return BrowserViewport(
@@ -913,16 +974,26 @@ private fun computeBoundedBrowserViewport(visibleWidth: Int, visibleHeight: Int,
             safeDpi
         )
     }
-    val needsScale =
-        visibleWidth > OffscreenBrowserController.MAX_VIEWPORT_WIDTH ||
-            visibleHeight > OffscreenBrowserController.MAX_VIEWPORT_HEIGHT
+    val maxWidth =
+        if (ecoMode) {
+            OffscreenBrowserController.ECO_MAX_VIEWPORT_WIDTH
+        } else {
+            OffscreenBrowserController.MAX_VIEWPORT_WIDTH
+        }
+    val maxHeight =
+        if (ecoMode) {
+            OffscreenBrowserController.ECO_MAX_VIEWPORT_HEIGHT
+        } else {
+            OffscreenBrowserController.MAX_VIEWPORT_HEIGHT
+        }
+    val needsScale = visibleWidth > maxWidth || visibleHeight > maxHeight
     val rawWidth: Int
     val rawHeight: Int
     if (needsScale) {
         val scale =
             minOf(
-                OffscreenBrowserController.MAX_VIEWPORT_WIDTH.toDouble() / visibleWidth.toDouble(),
-                OffscreenBrowserController.MAX_VIEWPORT_HEIGHT.toDouble() / visibleHeight.toDouble()
+                maxWidth.toDouble() / visibleWidth.toDouble(),
+                maxHeight.toDouble() / visibleHeight.toDouble()
             )
         rawWidth = (visibleWidth * scale).roundToInt()
         rawHeight = (visibleHeight * scale).roundToInt()
@@ -930,16 +1001,8 @@ private fun computeBoundedBrowserViewport(visibleWidth: Int, visibleHeight: Int,
         rawWidth = visibleWidth
         rawHeight = visibleHeight
     }
-    val boundedWidth =
-        rawWidth.coerceIn(
-            OffscreenBrowserController.MIN_VIEWPORT_WIDTH,
-            OffscreenBrowserController.MAX_VIEWPORT_WIDTH
-        )
-    val boundedHeight =
-        rawHeight.coerceIn(
-            OffscreenBrowserController.MIN_VIEWPORT_HEIGHT,
-            OffscreenBrowserController.MAX_VIEWPORT_HEIGHT
-        )
+    val boundedWidth = rawWidth.coerceIn(OffscreenBrowserController.MIN_VIEWPORT_WIDTH, maxWidth)
+    val boundedHeight = rawHeight.coerceIn(OffscreenBrowserController.MIN_VIEWPORT_HEIGHT, maxHeight)
     return BrowserViewport(
         width = boundedWidth - (boundedWidth and 1),
         height = boundedHeight - (boundedHeight and 1),

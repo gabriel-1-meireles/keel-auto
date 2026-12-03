@@ -273,6 +273,80 @@ class Phase8MirrorProWiringTest {
         assertEquals(40, controller.displayState.value.brightnessBoostPercent)
     }
 
+    @Test
+    fun browserEcoModeSyncsRendererPacingAndViewportAndSurfaceDetachSuspendsBrowser() {
+        val renderer = createTestRenderer()
+        val largeVisible = ViewportRect(0f, 0f, 1920f, 1080f)
+        val largeSnapshot =
+            TransformCalculator.calculateSnapshot(
+                surfaceWidth = 1920,
+                surfaceHeight = 1080,
+                visibleRect = largeVisible,
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                scaleMode = ScaleMode.FIT
+            )
+        setField(renderer, "surfaceWidth", 1920)
+        setField(renderer, "surfaceHeight", 1080)
+        setField(renderer, "visibleRect", largeVisible)
+        val snapshotFlow = MutableStateFlow(largeSnapshot)
+        setField(renderer, "_snapshot", snapshotFlow)
+        setField(renderer, "snapshot", snapshotFlow.asStateFlow())
+
+        val stateFlow = MutableStateFlow<VideoSourceState>(VideoSourceState.Active)
+        val browserStateFlow = MutableStateFlow(com.keel.auto.feature.browser.BrowserUiState())
+        val browser = allocateWithoutConstructor(OffscreenBrowserController::class.java)
+        setField(browser, "lock", Any())
+        setField(browser, "attachGeneration", AtomicLong(0L))
+        setField(browser, "released", AtomicBoolean(false))
+        setField(browser, "_uiState", browserStateFlow)
+        setField(browser, "uiState", browserStateFlow.asStateFlow())
+        setField(browser, "_displayWidth", 1920)
+        setField(browser, "_displayHeight", 1080)
+
+        val source =
+            CompositeCarVideoSource(
+                renderer = renderer,
+                mirrorSessionState = stateFlow.asStateFlow(),
+                mediaPlayerControllerProvider = { allocateWithoutConstructor(MediaPlayerController::class.java) },
+                browserControllerProvider = { browser },
+                mirrorSinkRegistrar = {},
+                mirrorPauseHandler = {},
+                mirrorResumeHandler = {}
+            )
+
+        // Default (ecoMode = false) keeps native 1920x1080; ecoMode = true caps to 1280x720
+        assertEquals(1920, source.computeBrowserViewport(ecoMode = false).width)
+        assertEquals(1080, source.computeBrowserViewport(ecoMode = false).height)
+        assertEquals(1280, source.computeBrowserViewport(ecoMode = true).width)
+        assertEquals(720, source.computeBrowserViewport(ecoMode = true).height)
+
+        // Switching to WEB_BROWSER and toggling Eco Mode enables/disables 30 fps pacing on renderer
+        source.selectMode(CarVideoSourceMode.WEB_BROWSER)
+        assertFalse(readBooleanField(renderer, "browserEcoPacingActive"))
+        source.onBrowserEcoModeChanged(true)
+        assertTrue(readBooleanField(renderer, "browserEcoPacingActive"))
+
+        // Detaching output surface suspends browser and disables browser Eco pacing until re-attach
+        source.detachOutputSurface()
+        assertFalse(readBooleanField(renderer, "browserEcoPacingActive"))
+        val detachedPaused = readField<AtomicBoolean>(source, "surfaceDetachedPaused")
+        assertTrue(detachedPaused.get())
+    }
+
+    private fun readBooleanField(target: Any, name: String): Boolean {
+        val field = target::class.java.getDeclaredField(name)
+        field.isAccessible = true
+        return field.getBoolean(target)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> readField(target: Any, name: String): T {
+        val field = target::class.java.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(target) as T
+    }
+
     private fun createTestRenderer(
         cropTop: Float = 0f,
         cropBottom: Float = 0f,

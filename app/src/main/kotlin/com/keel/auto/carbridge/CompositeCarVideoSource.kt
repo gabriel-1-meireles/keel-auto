@@ -171,10 +171,8 @@ class CompositeCarVideoSource(
 
     override fun attachOutputSurface(surface: Surface, width: Int, height: Int) {
         renderer.attachSurface(surface, width, height)
-        if (_activeMode.value == CarVideoSourceMode.SCREEN_MIRROR && surfaceDetachedPaused.compareAndSet(true, false)) {
-            if (sessionActiveProvider()) {
-                mirrorResumeHandler()
-            }
+        if (surfaceDetachedPaused.compareAndSet(true, false)) {
+            resumeActiveModeAfterSurfaceAttach()
         }
         syncBrowserViewportIfActive()
         syncMediaViewportIfActive()
@@ -218,6 +216,17 @@ class CompositeCarVideoSource(
         syncMediaViewportIfActive()
     }
 
+    /** Applies opt-in Browser Eco Mode (`720p` viewport + `30 fps` GL pacing) immediately when in `WEB_BROWSER`. */
+    fun onBrowserEcoModeChanged(enabled: Boolean) {
+        if (_activeMode.value == CarVideoSourceMode.WEB_BROWSER) {
+            renderer.setBrowserEcoPacingActive(enabled)
+            syncBrowserViewportIfActive()
+            renderer.showOsd(if (enabled) "Modo Eco: 720p · 30 fps" else "Modo Eco: desativado")
+        } else {
+            renderer.setBrowserEcoPacingActive(false)
+        }
+    }
+
     override fun cycleScaleMode(): CarScaleMode {
         val next = renderer.cycleScaleMode().toCarScaleMode()
         renderer.showOsd("Escala: ${next.name}")
@@ -259,9 +268,34 @@ class CompositeCarVideoSource(
     override fun detachOutputSurface() {
         scrollAccumulator.reset()
         renderer.detachSurface()
-        if (_activeMode.value == CarVideoSourceMode.SCREEN_MIRROR && sessionActiveProvider()) {
-            surfaceDetachedPaused.set(true)
-            mirrorPauseHandler()
+        when (_activeMode.value) {
+            CarVideoSourceMode.SCREEN_MIRROR -> {
+                if (sessionActiveProvider()) {
+                    surfaceDetachedPaused.set(true)
+                    mirrorPauseHandler()
+                }
+            }
+            CarVideoSourceMode.WEB_BROWSER -> {
+                surfaceDetachedPaused.set(true)
+                renderer.setBrowserEcoPacingActive(false)
+                browserController.suspendOutputSurface()
+            }
+            CarVideoSourceMode.MEDIA_PLAYER -> {
+                surfaceDetachedPaused.set(true)
+                mediaPlayerController.detachFromSink()
+            }
+        }
+    }
+
+    private fun resumeActiveModeAfterSurfaceAttach() {
+        when (_activeMode.value) {
+            CarVideoSourceMode.SCREEN_MIRROR -> {
+                if (sessionActiveProvider()) {
+                    mirrorResumeHandler()
+                }
+            }
+            CarVideoSourceMode.WEB_BROWSER -> attachModeSource(CarVideoSourceMode.WEB_BROWSER)
+            CarVideoSourceMode.MEDIA_PLAYER -> attachModeSource(CarVideoSourceMode.MEDIA_PLAYER)
         }
     }
 
@@ -369,7 +403,10 @@ class CompositeCarVideoSource(
                 renderer.setMediaPlaybackPacingActive(false)
                 mediaPlayerController.detachFromSink()
             }
-            CarVideoSourceMode.WEB_BROWSER -> browserController.detachFromSink()
+            CarVideoSourceMode.WEB_BROWSER -> {
+                renderer.setBrowserEcoPacingActive(false)
+                browserController.detachFromSink()
+            }
             CarVideoSourceMode.SCREEN_MIRROR -> {
                 mirrorPauseHandler()
                 mirrorSinkRegistrar(null)
@@ -393,7 +430,9 @@ class CompositeCarVideoSource(
                 }
             }
             CarVideoSourceMode.WEB_BROWSER -> {
-                val viewport = computeBrowserViewport()
+                val ecoMode = browserController.uiState.value.isEcoModeEnabled
+                renderer.setBrowserEcoPacingActive(ecoMode)
+                val viewport = computeBrowserViewport(ecoMode = ecoMode)
                 browserController.attachToSink(
                     sink = renderer,
                     width = viewport.width,
@@ -414,11 +453,14 @@ class CompositeCarVideoSource(
     }
 
     /** Computes the target offscreen browser viewport from the current car visible area. */
-    internal fun computeBrowserViewport(): BrowserViewport {
+    internal fun computeBrowserViewport(
+        ecoMode: Boolean = browserController.uiState.value.isEcoModeEnabled
+    ): BrowserViewport {
         val visibleRect = renderer.snapshot.value.visibleRect
         return OffscreenBrowserController.computeTargetViewport(
             visibleWidth = visibleRect.width().roundToInt(),
-            visibleHeight = visibleRect.height().roundToInt()
+            visibleHeight = visibleRect.height().roundToInt(),
+            ecoMode = ecoMode
         )
     }
 

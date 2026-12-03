@@ -131,6 +131,71 @@ class CaptureDimensionsTest {
     }
 
     @Test
+    fun computeForQualityAdaptsResolutionForBalancedSharpnessAndThermalCap() {
+        // BALANCED on 800x480 -> 1.0x with floor 960px (saves >64% pixels vs legacy 1600px)
+        assertEquals(
+            CaptureSize(432, 960, 168),
+            CaptureDimensions.computeForQuality(
+                displayWidth = 1080,
+                displayHeight = 2400,
+                densityDpi = 420,
+                targetWidth = 800,
+                targetHeight = 480,
+                quality = MirrorRenderQuality.BALANCED
+            )
+        )
+        // BALANCED on 1280x720 -> 1.0x = 1280px
+        assertEquals(
+            CaptureSize(576, 1280, 224),
+            CaptureDimensions.computeForQuality(
+                displayWidth = 1080,
+                displayHeight = 2400,
+                densityDpi = 420,
+                targetWidth = 1280,
+                targetHeight = 720,
+                quality = MirrorRenderQuality.BALANCED
+            )
+        )
+        // HIGH_SHARPNESS on 800x480 -> 1.5x = 1200, floored at 1280px
+        assertEquals(
+            CaptureSize(576, 1280, 224),
+            CaptureDimensions.computeForQuality(
+                displayWidth = 1080,
+                displayHeight = 2400,
+                densityDpi = 420,
+                targetWidth = 800,
+                targetHeight = 480,
+                quality = MirrorRenderQuality.HIGH_SHARPNESS
+            )
+        )
+        // HIGH_SHARPNESS on 1280x720 -> 1.5x = 1920px
+        assertEquals(
+            CaptureSize(864, 1920, 336),
+            CaptureDimensions.computeForQuality(
+                displayWidth = 1080,
+                displayHeight = 2400,
+                densityDpi = 420,
+                targetWidth = 1280,
+                targetHeight = 720,
+                quality = MirrorRenderQuality.HIGH_SHARPNESS
+            )
+        )
+        // Thermal MODERATE+ caps HIGH_SHARPNESS on 1280x720 and 1816x696 to 1280px (1.0x)
+        assertEquals(
+            CaptureSize(576, 1280, 224),
+            CaptureDimensions.computeForQuality(
+                displayWidth = 1080,
+                displayHeight = 2400,
+                densityDpi = 420,
+                targetWidth = 1816,
+                targetHeight = 696,
+                quality = MirrorRenderQuality.HIGH_SHARPNESS,
+                thermalSevereOrModerate = true
+            )
+        )
+    }
+
+    @Test
     fun propertyBasedComputeForTargetPreservesDynamicBoundsEvenAlignmentAndAspect() {
         val rng = Random(SEED_TARGET_MAX)
         repeat(PROPERTY_ITERATIONS) { iteration ->

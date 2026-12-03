@@ -25,8 +25,18 @@ data class MediaSourceItem(
     val referer: String = "",
     val tvgId: String = "",
     val origin: String = "",
-    val clearKeyDrm: String = ""
-)
+    val clearKeyDrm: String = "",
+    val cookie: String = "",
+    val mimeType: String = ""
+) {
+    override fun toString(): String {
+        val redactedCookie = if (cookie.isBlank()) "" else "<redacted>"
+        return "MediaSourceItem(id=$id, title=$title, uri=$uri, category=$category, " +
+            "groupTitle=$groupTitle, playlistId=$playlistId, logoUrl=$logoUrl, " +
+            "userAgent=$userAgent, referer=$referer, tvgId=$tvgId, origin=$origin, " +
+            "clearKeyDrm=${if (clearKeyDrm.isBlank()) "" else "<redacted>"}, cookie=$redactedCookie)"
+    }
+}
 
 /** Playback lifecycle states emitted by [MediaPlayerController]. */
 enum class MediaPlayerStatus {
@@ -363,7 +373,7 @@ private fun decodePipeHeaderValue(rawValue: String): String {
     return sanitizeHeaderValue(decoded)
 }
 
-private fun sanitizeHeaderValue(raw: String): String =
+internal fun sanitizeHeaderValue(raw: String): String =
     stripSurroundingQuotes(raw).filterNot { it == '\r' || it == '\n' || it.isISOControl() }.trim()
 
 private fun stripSurroundingQuotes(raw: String): String =

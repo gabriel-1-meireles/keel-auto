@@ -199,6 +199,7 @@ class MainActivity : ComponentActivity() {
         onToggleAdBlock = app::toggleBrowserAdBlock,
         onToggleCookieBannerBlock = { app.provideBrowserController().toggleCookieBannerBlock() },
         onToggleBackgroundAudio = { app.provideBrowserController().toggleBackgroundAudio() },
+        onToggleEcoMode = { app.toggleBrowserEcoMode() },
         onTogglePrivateMode = { app.provideBrowserController().togglePrivateMode() },
         onSelectSearchEngine = app::setBrowserSearchEngine,
         onClearHistory = app::clearBrowserHistory,

@@ -252,6 +252,73 @@ class GlMirrorRendererTest {
     }
 
     @Test
+    fun privacyCurtainSkipsRedundantSwapsUntilVisualStateChanges() {
+        val snapshot =
+            TransformCalculator.calculateSnapshot(
+                surfaceWidth = 1280,
+                surfaceHeight = 720,
+                visibleRect = ViewportRect(0f, 0f, 1280f, 720f),
+                sourceWidth = 1080,
+                sourceHeight = 2400,
+                scaleMode = ScaleMode.FIT
+            )
+        val baseKey =
+            GlMirrorRenderer.PrivacyCurtainRenderKey(
+                surfaceGeneration = 1L,
+                snapshot = snapshot,
+                osd = OsdOverlayState(),
+                menuPill = MenuPillOverlayState()
+            )
+        // First draw must execute
+        assertFalse(GlMirrorRenderer.shouldSkipPrivacyCurtainRedraw(lastKey = null, nextKey = baseKey))
+        // Subsequent incoming frames with identical state skip redraw (0 FPS)
+        assertTrue(GlMirrorRenderer.shouldSkipPrivacyCurtainRedraw(lastKey = baseKey, nextKey = baseKey.copy()))
+        // OSD banner, menu pill, or surface generation change triggers redraw
+        assertFalse(
+            GlMirrorRenderer.shouldSkipPrivacyCurtainRedraw(
+                lastKey = baseKey,
+                nextKey = baseKey.copy(osd = OsdOverlayState(visible = true, text = "Eco térmico: 30 FPS"))
+            )
+        )
+        assertFalse(
+            GlMirrorRenderer.shouldSkipPrivacyCurtainRedraw(
+                lastKey = baseKey,
+                nextKey = baseKey.copy(surfaceGeneration = 2L)
+            )
+        )
+    }
+
+    @Test
+    fun idleCapturePacingAndTwoTierThermalControlEffectiveFrameInterval() {
+        val idleConfig = MirrorVisualConfig(fpsCap = MirrorFpsCap.FPS_60, idleCapturePacing = true)
+        // Idle capture throttles mirroring to 15 FPS when not in media playback
+        assertEquals(
+            GlMirrorRenderer.IDLE_FRAME_INTERVAL_NS,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(idleConfig, mediaPlaybackPacingActive = false)
+        )
+        // Active media playback preserves 60 FPS even if phone screen is locked
+        assertEquals(
+            GlMirrorRenderer.MIN_FRAME_INTERVAL_NS,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(idleConfig, mediaPlaybackPacingActive = true)
+        )
+        // Thermal LIGHT downgrades media playback to 30 FPS
+        val thermalLight = idleConfig.copy(thermalLevel = MirrorThermalLevel.LIGHT, thermalEcoEnabled = true)
+        assertEquals(
+            MirrorFpsCap.FPS_30.frameIntervalNs,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(thermalLight, mediaPlaybackPacingActive = true)
+        )
+
+        val renderer = createJvmSafeRenderer(released = false)
+        renderer.setRenderQuality(MirrorRenderQuality.HIGH_SHARPNESS)
+        renderer.setThermalLevel(MirrorThermalLevel.MODERATE_OR_HIGHER)
+        renderer.setIdleCapturePacing(true)
+        assertEquals(MirrorRenderQuality.HIGH_SHARPNESS, renderer.currentRenderQuality())
+        assertTrue(renderer.isThermalEcoEnabled())
+        assertEquals(MirrorThermalLevel.MODERATE_OR_HIGHER, renderer.visualConfig.value.thermalLevel)
+        assertTrue(renderer.visualConfig.value.idleCapturePacing)
+    }
+
+    @Test
     fun lazyGlThreadRemainsUnstartedAcrossUnattachedControlAndTeardownCalls() {
         val renderer = createJvmSafeRenderer(released = false)
         setField(renderer, "surfaceWidth", 1280)
@@ -368,6 +435,46 @@ class GlMirrorRendererTest {
             MirrorFpsCap.FPS_30.frameIntervalNs,
             GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(throttledConfig, mediaPlaybackPacingActive = true)
         )
+    }
+
+    @Test
+    fun browserEcoPacingCapsFrameRateTo30FpsWithoutAffectingNativeMediaPlayback() {
+        val fullSpeedConfig = MirrorVisualConfig(fpsCap = MirrorFpsCap.FPS_60)
+        assertEquals(
+            MirrorFpsCap.FPS_60.frameIntervalNs,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(
+                config = fullSpeedConfig,
+                mediaPlaybackPacingActive = false,
+                browserEcoPacingActive = false
+            )
+        )
+        assertEquals(
+            MirrorFpsCap.FPS_30.frameIntervalNs,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(
+                config = fullSpeedConfig,
+                mediaPlaybackPacingActive = false,
+                browserEcoPacingActive = true
+            )
+        )
+        assertEquals(
+            GlMirrorRenderer.MIN_FRAME_INTERVAL_NS,
+            GlMirrorRenderer.resolveEffectiveMinFrameIntervalNs(
+                config = fullSpeedConfig,
+                mediaPlaybackPacingActive = true,
+                browserEcoPacingActive = true
+            )
+        )
+
+        val renderer = createJvmSafeRenderer(released = false)
+        assertFalse(readField<Boolean>(renderer, "browserEcoPacingActive"))
+        renderer.setBrowserEcoPacingActive(true)
+        assertTrue(readField<Boolean>(renderer, "browserEcoPacingActive"))
+        renderer.setBrowserEcoPacingActive(false)
+        assertFalse(readField<Boolean>(renderer, "browserEcoPacingActive"))
+
+        val releasedRenderer = createJvmSafeRenderer(released = true)
+        releasedRenderer.setBrowserEcoPacingActive(true)
+        assertFalse(readField<Boolean>(releasedRenderer, "browserEcoPacingActive"))
     }
 
     @Test

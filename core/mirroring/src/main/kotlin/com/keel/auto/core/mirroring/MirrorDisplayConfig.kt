@@ -132,6 +132,13 @@ enum class MirrorBrightnessBoost(val percent: Int, val gammaInv: Float, val gain
     }
 }
 
+/** Progressive thermal pressure tier reported by PowerManager.OnThermalStatusChangedListener. */
+enum class MirrorThermalLevel {
+    NONE,
+    LIGHT,
+    MODERATE_OR_HIGHER
+}
+
 /** Immutable rendering configuration applied on KeelGLThread for Phase 8 Mirroring Pro features. */
 data class MirrorVisualConfig(
     val cropSystemBars: Boolean = false,
@@ -144,6 +151,8 @@ data class MirrorVisualConfig(
     val fpsCap: MirrorFpsCap = MirrorFpsCap.FPS_60,
     val thermalEcoEnabled: Boolean = true,
     val thermalThrottled: Boolean = false,
+    val thermalLevel: MirrorThermalLevel = MirrorThermalLevel.NONE,
+    val idleCapturePacing: Boolean = false,
     val viewportMode: MirrorViewportMode = MirrorViewportMode.FULL_SCREEN,
     val brightnessBoost: MirrorBrightnessBoost = MirrorBrightnessBoost.NORMAL
 ) {
@@ -152,8 +161,26 @@ data class MirrorVisualConfig(
 
     fun effectiveNightFilterStrength(): Float = if (nightFilterEnabled && carDarkModeActive) 1f else 0f
 
+    fun effectiveThermalLevel(): MirrorThermalLevel {
+        if (!thermalEcoEnabled) {
+            return MirrorThermalLevel.NONE
+        }
+        val legacyLevel = if (thermalThrottled) MirrorThermalLevel.LIGHT else MirrorThermalLevel.NONE
+        return if (thermalLevel.ordinal >= legacyLevel.ordinal) thermalLevel else legacyLevel
+    }
+
+    fun effectiveRenderQuality(requested: MirrorRenderQuality): MirrorRenderQuality =
+        if (effectiveThermalLevel() != MirrorThermalLevel.NONE) {
+            MirrorRenderQuality.BALANCED
+        } else {
+            requested
+        }
+
+    fun effectiveAmbientPillarboxEnabled(): Boolean =
+        ambientPillarboxEnabled && effectiveThermalLevel() != MirrorThermalLevel.MODERATE_OR_HIGHER
+
     fun effectiveFpsCap(): MirrorFpsCap =
-        if (thermalEcoEnabled && thermalThrottled && fpsCap.fps > MirrorFpsCap.FPS_30.fps) {
+        if (effectiveThermalLevel() != MirrorThermalLevel.NONE && fpsCap.fps > MirrorFpsCap.FPS_30.fps) {
             MirrorFpsCap.FPS_30
         } else {
             fpsCap

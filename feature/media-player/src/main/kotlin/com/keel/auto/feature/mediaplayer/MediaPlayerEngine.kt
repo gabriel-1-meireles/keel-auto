@@ -22,6 +22,8 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.TrackSelector
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class QueueStartOutcome(val usedSingleFallback: Boolean, val error: RuntimeException? = null)
@@ -36,12 +38,7 @@ internal class StreamHeaderRegistry {
 
     fun registerItems(items: List<MediaSourceItem>, activeItem: MediaSourceItem? = null) {
         items.forEach { item ->
-            val headers =
-                StreamHttpHeaders(
-                    userAgent = item.userAgent.trim(),
-                    referer = item.referer.trim(),
-                    origin = item.origin.trim()
-                )
+            val headers = buildHeaders(item)
             if (headers.isEmpty()) {
                 headersByUri.remove(item.uri)
             } else {
@@ -58,14 +55,14 @@ internal class StreamHeaderRegistry {
     }
 
     fun setActiveItem(activeItem: MediaSourceItem?) {
-        val active =
-            activeItem?.let {
-                StreamHttpHeaders(it.userAgent.trim(), it.referer.trim(), it.origin.trim())
-            }
+        val active = activeItem?.let(::buildHeaders)
         activeFallbackHeaders = active?.takeUnless(StreamHttpHeaders::isEmpty)
     }
 
     fun resolveForUri(uri: String): StreamHttpHeaders? = headersByUri[uri] ?: activeFallbackHeaders
+
+    fun resolveCookieScope(): StreamHttpHeaders? =
+        activeFallbackHeaders?.takeIf { it.cookie.isNotBlank() && it.cookieDomain.isNotBlank() }
 
     fun resolveClearKeyForUri(uri: String): String? = clearKeyByUri[uri]
 
@@ -73,6 +70,52 @@ internal class StreamHeaderRegistry {
         headersByUri.clear()
         clearKeyByUri.clear()
         activeFallbackHeaders = null
+    }
+
+    private fun buildHeaders(item: MediaSourceItem): StreamHttpHeaders {
+        val sanitizedCookie = sanitizeCookieHeader(item.cookie)
+        val hasCookie = sanitizedCookie.isNotEmpty()
+        return StreamHttpHeaders(
+            userAgent = sanitizeHeaderValue(item.userAgent),
+            referer = sanitizeHeaderValue(item.referer),
+            origin = sanitizeHeaderValue(item.origin),
+            cookie = sanitizedCookie,
+            cookieDomain = if (hasCookie) extractHost(item.uri) else "",
+            cookieSecureOnly = hasCookie && extractScheme(item.uri) == "https"
+        )
+    }
+
+    internal companion object {
+        internal fun extractHost(rawUri: String): String = try {
+            URI(rawUri.trim()).host?.lowercase()?.trim().orEmpty()
+        } catch (_: URISyntaxException) {
+            ""
+        }
+
+        internal fun extractScheme(rawUri: String): String = try {
+            URI(rawUri.trim()).scheme?.lowercase()?.trim().orEmpty()
+        } catch (_: URISyntaxException) {
+            ""
+        }
+
+        internal fun isHostAllowedForCookie(requestHost: String?, cookieDomain: String): Boolean {
+            val host = requestHost?.lowercase()?.trim().orEmpty()
+            val domain = cookieDomain.lowercase().trim().trimStart('.')
+            return host.isNotEmpty() && domain.isNotEmpty() && (host == domain || host.endsWith(".$domain"))
+        }
+
+        internal fun isRequestAllowedForCookie(
+            requestScheme: String?,
+            requestHost: String?,
+            cookieDomain: String,
+            secureOnly: Boolean
+        ): Boolean {
+            val schemeAllowed = !secureOnly || requestScheme.equals("https", ignoreCase = true)
+            return schemeAllowed && isHostAllowedForCookie(requestHost, cookieDomain)
+        }
+
+        internal fun sanitizeCookieHeader(raw: String): String =
+            raw.filterNot { it == '\r' || it == '\n' || it.isISOControl() }.trim()
     }
 }
 
@@ -107,7 +150,8 @@ internal object MediaPlayerEngine {
         val httpFactory =
             IptvHardwareTuning.createHttpDataSourceFactory(
                 connectTimeoutMs = HTTP_CONNECT_TIMEOUT_MS.toLong(),
-                readTimeoutMs = HTTP_READ_TIMEOUT_MS.toLong()
+                readTimeoutMs = HTTP_READ_TIMEOUT_MS.toLong(),
+                redirectCookieGuard = RedirectCookieScrubInterceptor(headerRegistry)
             )
         val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
         val routingFactory = IptvPlaybackSupport.createSchemeRoutingFactory(httpFactory, defaultFactory)
@@ -135,6 +179,19 @@ internal object MediaPlayerEngine {
             if (origin.isNotEmpty()) {
                 requestHeaders["Origin"] = origin
             }
+            val cookie = headers?.cookie?.trim().orEmpty()
+            val requestHost = dataSpec.uri.host?.takeIf { it.isNotBlank() }
+                ?: StreamHeaderRegistry.extractHost(dataSpec.uri.toString())
+            if (cookie.isNotEmpty() &&
+                StreamHeaderRegistry.isRequestAllowedForCookie(
+                    requestScheme = scheme,
+                    requestHost = requestHost,
+                    cookieDomain = headers?.cookieDomain.orEmpty(),
+                    secureOnly = headers?.cookieSecureOnly == true
+                )
+            ) {
+                requestHeaders["Cookie"] = cookie
+            }
             dataSpec.buildUpon().setHttpRequestHeaders(requestHeaders).build()
         }
     }
@@ -153,7 +210,9 @@ internal object MediaPlayerEngine {
                 .setMediaId(MediaLibraryCatalog.itemMediaId(item.id))
                 .setUri(item.uri)
                 .setMediaMetadata(metadata)
-        IptvPlaybackSupport.inferMimeType(item.uri)?.let(builder::setMimeType)
+        val resolvedMime =
+            item.mimeType.takeIf { it.isNotBlank() && it != "video/*" } ?: IptvPlaybackSupport.inferMimeType(item.uri)
+        resolvedMime?.let(builder::setMimeType)
         return builder.build()
     }
 

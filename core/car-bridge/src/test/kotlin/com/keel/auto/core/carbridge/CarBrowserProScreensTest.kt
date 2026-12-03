@@ -140,12 +140,15 @@ class CarBrowserProScreensTest {
 
         val menuRowsSrc = resolveSource("CarBrowserMenuRows.kt")
         assertTrue(menuRowsSrc.contains("openDetectedStreamInMediaPlayer()"))
+        assertTrue(menuRowsSrc.contains("enterVideoFullscreen()"))
+        assertTrue(menuRowsSrc.contains("toggleEcoMode()"))
         assertTrue(menuRowsSrc.contains("openSpeedDial()"))
         assertTrue(menuRowsSrc.contains("toggleCookieBannerBlock()"))
         assertTrue(menuRowsSrc.contains("toggleBackgroundAudio()"))
         assertTrue(menuRowsSrc.contains("togglePrivateMode()"))
         assertTrue(menuRowsSrc.contains("toggleCurrentHostAllowlist()"))
         assertTrue(menuRowsSrc.contains("saveCurrentSiteOverride()"))
+        assertEquals(false, CarBrowserState().isEcoModeEnabled)
     }
 
     private fun createRecordingBrowserController(browserEvents: MutableList<String>): CarBrowserController =

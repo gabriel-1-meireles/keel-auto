@@ -47,6 +47,7 @@ data class BrowserUiState(
     val isAdBlockEnabled: Boolean = true,
     val isCookieBannerBlockEnabled: Boolean = true,
     val isBackgroundAudioEnabled: Boolean = false,
+    val isEcoModeEnabled: Boolean = false,
     val isPrivateMode: Boolean = false,
     val isCarDarkMode: Boolean = true,
     val blockedAdCount: Int = 0,

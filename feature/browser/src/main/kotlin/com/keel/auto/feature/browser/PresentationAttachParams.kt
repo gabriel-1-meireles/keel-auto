@@ -140,6 +140,7 @@ internal fun loadInitialUiState(
         isAdBlockEnabled = prefs.isAdBlockEnabled,
         isCookieBannerBlockEnabled = prefs.isCookieBannerBlockEnabled,
         isBackgroundAudioEnabled = prefs.isBackgroundAudioEnabled,
+        isEcoModeEnabled = prefs.isEcoModeEnabled,
         adBlockAllowlist = prefs.adBlockAllowlist,
         siteOverrides = prefs.siteOverrides,
         searchEngine = prefs.searchEngine,

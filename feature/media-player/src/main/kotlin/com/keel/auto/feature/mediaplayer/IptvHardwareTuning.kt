@@ -19,7 +19,9 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 
 /** Bounded video ABR resolution ceiling tailored to the active Android Auto viewport. */
 internal data class VideoResolutionCap(val maxWidth: Int, val maxHeight: Int)
@@ -185,16 +187,24 @@ internal object IptvHardwareTuning {
      */
     fun createHttpDataSourceFactory(
         connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
-        readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS
+        readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
+        redirectCookieGuard: Interceptor? = null
     ): OkHttpDataSource.Factory {
+        val defaultTimeouts =
+            connectTimeoutMs == DEFAULT_CONNECT_TIMEOUT_MS && readTimeoutMs == DEFAULT_READ_TIMEOUT_MS
         val client =
-            if (connectTimeoutMs == DEFAULT_CONNECT_TIMEOUT_MS && readTimeoutMs == DEFAULT_READ_TIMEOUT_MS) {
+            if (defaultTimeouts && redirectCookieGuard == null) {
                 sharedOkHttpClient
             } else {
                 sharedOkHttpClient
                     .newBuilder()
                     .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                     .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                    .apply {
+                        if (redirectCookieGuard != null) {
+                            addNetworkInterceptor(redirectCookieGuard)
+                        }
+                    }
                     .build()
             }
         return OkHttpDataSource.Factory(client)
@@ -219,6 +229,32 @@ internal object IptvHardwareTuning {
 private fun isKnownUnreliableHardwareDecoder(codecName: String): Boolean =
     codecName.startsWith("c2.goldfish.", ignoreCase = true) ||
         codecName.startsWith("omx.goldfish.", ignoreCase = true)
+
+/**
+ * Network interceptor scrubbing manual browser-handoff `Cookie` headers whenever an HTTP 30x
+ * redirect crosses hosts or downgrades from `https://` to `http://`.
+ */
+internal class RedirectCookieScrubInterceptor(private val headerRegistry: StreamHeaderRegistry) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val scopedHeaders = if (request.header("Cookie") != null) headerRegistry.resolveCookieScope() else null
+        val shouldStrip =
+            scopedHeaders != null &&
+                !StreamHeaderRegistry.isRequestAllowedForCookie(
+                    requestScheme = request.url.scheme,
+                    requestHost = request.url.host,
+                    cookieDomain = scopedHeaders.cookieDomain,
+                    secureOnly = scopedHeaders.cookieSecureOnly
+                )
+        val sanitizedRequest =
+            if (shouldStrip) {
+                request.newBuilder().removeHeader("Cookie").build()
+            } else {
+                request
+            }
+        return chain.proceed(sanitizedRequest)
+    }
+}
 
 /** Bounded, thread-safe in-memory [CookieJar] preserving tokenized IPTV redirect cookies across HLS/DASH segments. */
 internal class InMemoryCookieJar(private val nowMsProvider: () -> Long = System::currentTimeMillis) : CookieJar {

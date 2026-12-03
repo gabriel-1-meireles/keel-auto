@@ -20,6 +20,10 @@ internal object CarBrowserMenuRows {
             add(buildOpenStreamRow(screen, carContext, dependencies, state))
         }
         add(buildTabsRow(screen, carContext, dependencies, state))
+        if (state.hasActiveWebMedia || (!state.isSpeedDialVisible && !state.currentHost.isNullOrBlank())) {
+            add(buildVideoFullscreenMenuRow(screen, carContext, dependencies))
+        }
+        add(buildEcoModeMenuRow(screen, carContext, dependencies, state))
         if (state.canGoForward) {
             add(buildForwardRow(screen, carContext, dependencies))
         }
@@ -209,6 +213,52 @@ internal object CarBrowserMenuRows {
                 showCarToast(carContext, carContext.getString(R.string.car_browser_site_override_saved))
                 screen.invalidate()
             }
+        }
+        .build()
+}
+
+private fun buildVideoFullscreenMenuRow(
+    screen: Screen,
+    carContext: CarContext,
+    dependencies: CarBridgeDependencies
+): Row = Row
+    .Builder()
+    .setImage(buildCarIcon(carContext, R.drawable.ic_keel_scale))
+    .setTitle(carContext.getString(R.string.car_browser_video_fullscreen_title))
+    .addText(carContext.getString(R.string.car_browser_video_fullscreen_desc))
+    .setOnClickListener {
+        dependencies.browserController?.enterVideoFullscreen()
+        screen.screenManager.pop()
+    }
+    .build()
+
+private fun buildEcoModeMenuRow(
+    screen: Screen,
+    carContext: CarContext,
+    dependencies: CarBridgeDependencies,
+    state: CarBrowserState
+): Row {
+    val statusRes =
+        if (state.isEcoModeEnabled) {
+            R.string.car_browser_eco_mode_on
+        } else {
+            R.string.car_browser_eco_mode_off
+        }
+    return Row
+        .Builder()
+        .setImage(buildCarIcon(carContext, R.drawable.ic_keel_settings))
+        .setTitle(carContext.getString(R.string.car_browser_eco_mode_title))
+        .addText(carContext.getString(statusRes))
+        .setOnClickListener {
+            dependencies.browserController?.toggleEcoMode()
+            val nextStatus =
+                if (!state.isEcoModeEnabled) {
+                    R.string.car_browser_eco_mode_on
+                } else {
+                    R.string.car_browser_eco_mode_off
+                }
+            showCarToast(carContext, carContext.getString(nextStatus))
+            screen.invalidate()
         }
         .build()
 }

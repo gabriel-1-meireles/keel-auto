@@ -17,6 +17,8 @@ sealed interface BrowserMediaCommand {
     data object Previous : BrowserMediaCommand
 
     data class SetVolume(val volume01: Float) : BrowserMediaCommand
+
+    data object EnterFullscreen : BrowserMediaCommand
 }
 
 /** Snapshot of active HTML5 `<video>` / `<audio>` playback detected inside the offscreen WebView. */
@@ -85,6 +87,7 @@ internal object WebMediaBridge {
             val volStr = String.format(Locale.US, "%.2f", vol)
             wrapAllAction("el.volume = $volStr;")
         }
+        BrowserMediaCommand.EnterFullscreen -> ENTER_FULLSCREEN_JS
     }
 
     /** JS snippet returning a flat JSON summary of active HTML5 media playback state. */
@@ -184,6 +187,67 @@ internal object WebMediaBridge {
           if (btn) { btn.click(); return true; }
           if (m) { m.currentTime = 0; return true; }
           return false;
+        })();
+        """.trimIndent()
+
+    private val ENTER_FULLSCREEN_JS: String =
+        """
+        (function() {
+          $FIND_MEDIA_JS
+          var list = [];
+          collectMedia(document, list);
+          var v = null;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].tagName === 'VIDEO' && !list[i].paused && !list[i].ended && list[i].readyState > 0) {
+              v = list[i];
+              break;
+            }
+          }
+          if (!v) {
+            for (var j = 0; j < list.length; j++) {
+              if (list[j].tagName === 'VIDEO') {
+                v = list[j];
+                break;
+              }
+            }
+          }
+          if (!v) return false;
+          function applyCssCinema(el) {
+            var styleId = '__keel_cinema_fs';
+            var existing = document.getElementById(styleId);
+            if (existing && el.classList.contains('__keel_cinema_video')) {
+              el.classList.remove('__keel_cinema_video');
+              existing.remove();
+              return true;
+            }
+            if (!existing) {
+              var s = document.createElement('style');
+              s.id = styleId;
+              s.textContent =
+                'html,body{overflow:hidden!important;}' +
+                '.__keel_cinema_video{position:fixed!important;inset:0!important;top:0!important;left:0!important;' +
+                'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;' +
+                'z-index:2147483647!important;background:oklch(0.125 0.010 240)!important;object-fit:contain!important;}';
+              (document.head || document.documentElement).appendChild(s);
+            }
+            el.classList.add('__keel_cinema_video');
+            return true;
+          }
+          if (v.requestFullscreen) {
+            try {
+              var p = v.requestFullscreen();
+              if (p && p.catch) {
+                p.catch(function() { applyCssCinema(v); });
+              }
+              return true;
+            } catch (e) {
+              return applyCssCinema(v);
+            }
+          }
+          if (v.webkitEnterFullscreen) {
+            try { v.webkitEnterFullscreen(); return true; } catch (e) {}
+          }
+          return applyCssCinema(v);
         })();
         """.trimIndent()
 

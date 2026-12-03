@@ -54,6 +54,7 @@ class GlMirrorRenderer(
     private var currentRenderQuality = MirrorRenderQuality.BALANCED
     private var currentVisualConfig = MirrorVisualConfig()
     private var mediaPlaybackPacingActive = false
+    private var browserEcoPacingActive = false
     private var cursorOverlay = CursorOverlayState()
     private var tapRipple = TapRippleState()
     private var osdOverlay = OsdOverlayState()
@@ -101,6 +102,7 @@ class GlMirrorRenderer(
     private val renderScheduled = AtomicBoolean(false)
     private var hasFrame = false
     private var lastFrameRenderNs = 0L
+    private var lastPrivacyCurtainKey: PrivacyCurtainRenderKey? = null
 
     private val glThreadLock = Any()
 
@@ -147,6 +149,7 @@ class GlMirrorRenderer(
             safeGlHandler()?.removeCallbacksAndMessages(RENDER_MESSAGE_TOKEN)
             renderScheduled.set(false)
             lastFrameRenderNs = 0L
+            lastPrivacyCurtainKey = null
             val (quality, privacyActive) =
                 synchronized(stateLock) {
                     currentRenderQuality to safeVisualConfig().privacyCurtainActive
@@ -218,6 +221,19 @@ class GlMirrorRenderer(
         }
         synchronized(stateLock) {
             mediaPlaybackPacingActive = active
+        }
+    }
+
+    /**
+     * Enables 30 fps Eco Mode pacing for offscreen browser rendering when opted in by the user,
+     * reducing GPU swap rate without affecting native media player cadence.
+     */
+    fun setBrowserEcoPacingActive(active: Boolean) {
+        if (released.get()) {
+            return
+        }
+        synchronized(stateLock) {
+            browserEcoPacingActive = active
         }
     }
 
@@ -293,8 +309,11 @@ class GlMirrorRenderer(
                     true
                 }
             }
-        if (changed && isSurfaceAttached()) {
-            scheduleRender(surfaceGeneration.get())
+        if (changed) {
+            MirroringRuntime.requestCaptureSizeRefresh()
+            if (isSurfaceAttached()) {
+                scheduleRender(surfaceGeneration.get())
+            }
         }
     }
 
@@ -418,7 +437,34 @@ class GlMirrorRenderer(
 
     /** Updates whether the host device is currently reporting thermal throttling. */
     fun setThermalThrottled(throttled: Boolean) {
-        updateVisualConfig { it.copy(thermalThrottled = throttled) }
+        updateVisualConfig { current ->
+            val nextLevel =
+                if (throttled) {
+                    if (current.thermalLevel == MirrorThermalLevel.NONE) {
+                        MirrorThermalLevel.MODERATE_OR_HIGHER
+                    } else {
+                        current.thermalLevel
+                    }
+                } else {
+                    MirrorThermalLevel.NONE
+                }
+            current.copy(thermalThrottled = throttled, thermalLevel = nextLevel)
+        }
+    }
+
+    /** Updates progressive thermal pressure tier from PowerManager.OnThermalStatusChangedListener. */
+    fun setThermalLevel(level: MirrorThermalLevel) {
+        updateVisualConfig {
+            it.copy(
+                thermalLevel = level,
+                thermalThrottled = level != MirrorThermalLevel.NONE
+            )
+        }
+    }
+
+    /** Enables 15 FPS idle frame pacing while the phone is locked or captured content is hidden. */
+    fun setIdleCapturePacing(active: Boolean) {
+        updateVisualConfig { it.copy(idleCapturePacing = active) }
     }
 
     /** Triggers a transient expanding cyan tap ripple at normalized `([normX], [normY])` inside drawnRect. */
@@ -549,6 +595,7 @@ class GlMirrorRenderer(
         if (!released.get() && safeGlThreadAlive()) {
             runOnGlSync {
                 if (surfaceGeneration.get() == generation) {
+                    lastPrivacyCurtainKey = null
                     eglContext.destroyWindowSurface()
                     drainOffscreenIfPending(synchronized(stateLock) { currentRenderQuality })
                 }
@@ -672,11 +719,16 @@ class GlMirrorRenderer(
         return if (width > 0 && height > 0) width to height else null
     }
 
+    override fun currentRenderQuality(): MirrorRenderQuality = synchronized(stateLock) { currentRenderQuality }
+
+    override fun isThermalEcoEnabled(): Boolean = synchronized(stateLock) { safeVisualConfig().thermalEcoEnabled }
+
     private fun releaseInputSurfaceOnGlThread() {
         safeGlHandler()?.removeCallbacksAndMessages(RENDER_MESSAGE_TOKEN)
         renderScheduled.set(false)
         pendingFrames.set(0)
         lastFrameRenderNs = 0L
+        lastPrivacyCurtainKey = null
         hasFrame = false
         surfaceTextureAttachedToGl = false
         surfaceTexture?.setOnFrameAvailableListener(null)
@@ -746,7 +798,8 @@ class GlMirrorRenderer(
                     visualConfig = safeVisualConfig(),
                     tapRipple = safeTapRipple(),
                     menuPill = safeMenuPillOverlay(),
-                    mediaPlaybackPacingActive = mediaPlaybackPacingActive
+                    mediaPlaybackPacingActive = mediaPlaybackPacingActive,
+                    browserEcoPacingActive = browserEcoPacingActive
                 )
             }
         val hasViewport = config.snapshot.carSurfaceWidth > 0 && config.snapshot.carSurfaceHeight > 0
@@ -755,11 +808,21 @@ class GlMirrorRenderer(
             return
         }
         val privacyActive = config.visualConfig.privacyCurtainActive
+        if (privacyActive) {
+            renderPrivacyCurtainIfChanged(expectedGeneration, surface, config)
+            return
+        }
+        lastPrivacyCurtainKey = null
+        val effectiveQuality = config.visualConfig.effectiveRenderQuality(config.quality)
         val minIntervalNs =
-            resolveEffectiveMinFrameIntervalNs(config.visualConfig, config.mediaPlaybackPacingActive)
+            resolveEffectiveMinFrameIntervalNs(
+                config = config.visualConfig,
+                mediaPlaybackPacingActive = config.mediaPlaybackPacingActive,
+                browserEcoPacingActive = config.browserEcoPacingActive
+            )
         val remainingMs =
             computePacingDelayMs(
-                hasFrame = hasFrame || privacyActive,
+                hasFrame = hasFrame,
                 lastFrameRenderNs = lastFrameRenderNs,
                 nowNs = System.nanoTime(),
                 minFrameIntervalNs = minIntervalNs
@@ -767,10 +830,35 @@ class GlMirrorRenderer(
         if (remainingMs != null) {
             scheduleRender(expectedGeneration, remainingMs)
         } else if (eglContext.makeCurrent()) {
-            val textureReady = drainPendingFrames(glProgram.ensureInitialized(config.quality))
-            val canDrawFrame = privacyActive || (textureReady && hasFrame)
-            if (canDrawFrame && isGenerationCurrent(expectedGeneration) && surface.isValid) {
+            val textureReady = drainPendingFrames(glProgram.ensureInitialized(effectiveQuality))
+            val canDraw = textureReady && hasFrame
+            if (canDraw && isGenerationCurrent(expectedGeneration) && surface.isValid) {
                 drawPacedFrame(expectedGeneration, config)
+            }
+        }
+    }
+
+    private fun renderPrivacyCurtainIfChanged(expectedGeneration: Long, surface: Surface, config: RenderConfig) {
+        if (!eglContext.makeCurrent()) {
+            return
+        }
+        drainPendingFrames(glProgram.ensureInitialized(MirrorRenderQuality.BALANCED))
+        if (isGenerationCurrent(expectedGeneration) && surface.isValid) {
+            val nowNs = System.nanoTime()
+            val activeOsd = resolveActiveOsd(config.osd, nowNs)
+            val curtainKey =
+                PrivacyCurtainRenderKey(
+                    surfaceGeneration = expectedGeneration,
+                    snapshot = config.snapshot,
+                    osd = activeOsd,
+                    menuPill = config.menuPill
+                )
+            if (!shouldSkipPrivacyCurtainRedraw(lastPrivacyCurtainKey, curtainKey)) {
+                val swapped =
+                    drawPacedFrame(expectedGeneration, config, precomputedNowNs = nowNs, precomputedOsd = activeOsd)
+                if (swapped) {
+                    lastPrivacyCurtainKey = curtainKey
+                }
             }
         }
     }
@@ -784,17 +872,29 @@ class GlMirrorRenderer(
         }
     }
 
-    private fun drawPacedFrame(expectedGeneration: Long, config: RenderConfig) {
-        val nowNs = System.nanoTime()
-        val activeOsd = resolveActiveOsd(config.osd, nowNs)
+    private fun drawPacedFrame(
+        expectedGeneration: Long,
+        config: RenderConfig,
+        precomputedNowNs: Long? = null,
+        precomputedOsd: OsdOverlayState? = null
+    ): Boolean {
+        val nowNs = precomputedNowNs ?: System.nanoTime()
+        val activeOsd = precomputedOsd ?: resolveActiveOsd(config.osd, nowNs)
         val rippleProgress = resolveActiveRippleProgress(config.tapRipple, nowNs)
+        val effectiveQuality = config.visualConfig.effectiveRenderQuality(config.quality)
+        val effectiveVisualConfig =
+            if (config.visualConfig.ambientPillarboxEnabled != config.visualConfig.effectiveAmbientPillarboxEnabled()) {
+                config.visualConfig.copy(ambientPillarboxEnabled = false)
+            } else {
+                config.visualConfig
+            }
         glProgram.drawFrame(
             snapshot = config.snapshot,
             texMatrix = stMatrix,
-            quality = config.quality,
+            quality = effectiveQuality,
             cursorOverlay = config.cursor,
             osdOverlay = activeOsd,
-            visualConfig = config.visualConfig,
+            visualConfig = effectiveVisualConfig,
             tapRipple = config.tapRipple,
             rippleProgress = rippleProgress,
             menuPillOverlay = config.menuPill
@@ -802,11 +902,14 @@ class GlMirrorRenderer(
         val swapped = eglContext.swapBuffers()
         lastFrameRenderNs = nowNs
         recordFrameTelemetryOnGlThread(swapped, nowNs)
-        if (pendingFrames.get() > 0) {
-            scheduleRender(expectedGeneration)
-        } else if (rippleProgress != null && !config.visualConfig.privacyCurtainActive) {
-            scheduleRender(expectedGeneration, RIPPLE_FRAME_DELAY_MS)
+        if (!config.visualConfig.privacyCurtainActive) {
+            if (pendingFrames.get() > 0) {
+                scheduleRender(expectedGeneration)
+            } else if (rippleProgress != null) {
+                scheduleRender(expectedGeneration, RIPPLE_FRAME_DELAY_MS)
+            }
         }
+        return swapped
     }
 
     private fun resolveActiveRippleProgress(ripple: TapRippleState, nowNs: Long): Float? {
@@ -1118,7 +1221,15 @@ class GlMirrorRenderer(
         val visualConfig: MirrorVisualConfig,
         val tapRipple: TapRippleState,
         val menuPill: MenuPillOverlayState,
-        val mediaPlaybackPacingActive: Boolean = false
+        val mediaPlaybackPacingActive: Boolean = false,
+        val browserEcoPacingActive: Boolean = false
+    )
+
+    internal data class PrivacyCurtainRenderKey(
+        val surfaceGeneration: Long,
+        val snapshot: TransformSnapshot,
+        val osd: OsdOverlayState,
+        val menuPill: MenuPillOverlayState
     )
 
     internal companion object {
@@ -1131,6 +1242,7 @@ class GlMirrorRenderer(
         private const val MATRIX_SIZE = 16
         private const val SYNC_TIMEOUT_MS = 1000L
         internal const val MIN_FRAME_INTERVAL_NS = 16_666_666L
+        internal const val IDLE_FRAME_INTERVAL_NS = 66_666_666L
         internal const val MENU_PILL_WAKE_GRACE_NS = 450_000_000L
         private const val NANOS_PER_MS = 1_000_000L
         private val RENDER_MESSAGE_TOKEN = Any()
@@ -1140,13 +1252,23 @@ class GlMirrorRenderer(
         private const val VOID_CLEAR_BLUE = 0.039f
         private const val VOID_CLEAR_ALPHA = 1f
 
+        internal fun shouldSkipPrivacyCurtainRedraw(
+            lastKey: PrivacyCurtainRenderKey?,
+            nextKey: PrivacyCurtainRenderKey
+        ): Boolean = lastKey != null && lastKey == nextKey
+
         internal fun resolveEffectiveMinFrameIntervalNs(
             config: MirrorVisualConfig,
-            mediaPlaybackPacingActive: Boolean
-        ): Long = if (mediaPlaybackPacingActive && !(config.thermalEcoEnabled && config.thermalThrottled)) {
-            MIN_FRAME_INTERVAL_NS
-        } else {
-            config.effectiveFpsCap().frameIntervalNs
+            mediaPlaybackPacingActive: Boolean,
+            browserEcoPacingActive: Boolean = false
+        ): Long = when {
+            mediaPlaybackPacingActive && config.effectiveThermalLevel() == MirrorThermalLevel.NONE ->
+                MIN_FRAME_INTERVAL_NS
+            config.idleCapturePacing && !mediaPlaybackPacingActive ->
+                maxOf(config.effectiveFpsCap().frameIntervalNs, IDLE_FRAME_INTERVAL_NS)
+            browserEcoPacingActive ->
+                maxOf(config.effectiveFpsCap().frameIntervalNs, MirrorFpsCap.FPS_30.frameIntervalNs)
+            else -> config.effectiveFpsCap().frameIntervalNs
         }
 
         internal fun computePacingDelayMs(

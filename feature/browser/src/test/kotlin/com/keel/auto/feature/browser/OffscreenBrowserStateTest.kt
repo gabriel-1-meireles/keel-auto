@@ -159,6 +159,18 @@ class OffscreenBrowserStateTest {
             BrowserViewport(640, 360, 160),
             OffscreenBrowserController.computeTargetViewport(320, 180)
         )
+
+        // Opt-in Eco Mode caps large viewports to 1280x720 (even-aligned, aspect-preserving)
+        val ecoUltrawide = OffscreenBrowserController.computeTargetViewport(1816, 696, ecoMode = true)
+        assertEquals(BrowserViewport(1280, 490, 160), ecoUltrawide)
+        assertEquals(
+            BrowserViewport(1280, 720, 160),
+            OffscreenBrowserController.computeTargetViewport(1920, 1080, ecoMode = true)
+        )
+        assertEquals(
+            BrowserViewport(800, 480, 160),
+            OffscreenBrowserController.computeTargetViewport(800, 480, ecoMode = true)
+        )
     }
 
     @Test

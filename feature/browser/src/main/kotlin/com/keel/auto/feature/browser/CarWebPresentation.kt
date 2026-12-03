@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -72,6 +73,9 @@ internal class BrowserWebViewPool {
     @Volatile
     var normalizedMobileUserAgent: String? = null
 
+    @Volatile
+    var timersPaused: Boolean = false
+
     fun get(tabId: String): WebView? = viewsByTabId[tabId]
 
     fun put(tabId: String, webView: WebView) {
@@ -111,7 +115,7 @@ internal class BrowserWebViewPool {
  * offscreen [WebView] tab(s) with direct [MotionEvent] touch/fling/pinch injection, slim progress
  * chrome, dark/light error overlay, fullscreen video host, ad/cookie-banner filtering, and media bridge.
  */
-@Suppress("TooManyFunctions")
+@Suppress("LargeClass", "TooManyFunctions")
 internal class CarWebPresentation(
     outerContext: Context,
     display: Display,
@@ -142,10 +146,16 @@ internal class CarWebPresentation(
     private var pendingSpeedDialHtml: String? = null
     private var pendingInputCheck: Runnable? = null
     private var currentTextZoom: Int = BrowserUiState.DEFAULT_TEXT_ZOOM
+
+    @Volatile
     private var isDesktopMode: Boolean = false
     private var isCarDarkMode: Boolean = initialDarkMode
     private var isSpeedDialActive: Boolean = false
+
+    @Volatile
     private var defaultUserAgent: String? = webViewPool.normalizedMobileUserAgent
+
+    @Volatile
     private var lastUrl: String = BrowserUiState.DEFAULT_HOME_URL
 
     @Volatile
@@ -510,13 +520,21 @@ internal class CarWebPresentation(
     }
 
     /** Suspends active gestures and media/WebView timers while keeping the Presentation & VirtualDisplay alive. */
-    fun pauseForBackground(keepBackgroundAudio: Boolean) {
+    fun pauseForBackground(keepBackgroundAudio: Boolean, forcePauseMedia: Boolean = false) {
         runOnMain(mainHandler) {
             cancelPendingInputCheck()
             touchDispatcher.cancelPendingSwipes(target = null, dispatchCancel = false)
             if (customViewHost.isActive()) customViewHost.hide(rootView, webView)
-            if (!keepBackgroundAudio) pausePooledWebViews(webViewPool)
+            if (forcePauseMedia || !keepBackgroundAudio) {
+                pausePooledWebViews(webViewPool)
+                pauseWebTimersIfNeeded()
+            }
         }
+    }
+
+    /** Force-pauses all HTML5 `<video>`/`<audio>` and WebView timers before handing playback to ExoPlayer. */
+    fun pauseActiveMediaForHandoff() {
+        pauseForBackground(keepBackgroundAudio = false, forcePauseMedia = true)
     }
 
     /**
@@ -528,6 +546,7 @@ internal class CarWebPresentation(
             if (!isShowing) {
                 onPresentationLost()
             } else {
+                resumeWebTimersIfNeeded()
                 webView?.onResume()
                 webView?.requestFocus()
                 if (width > 0 && height > 0) applyWindowViewportSize(width, height)
@@ -547,7 +566,10 @@ internal class CarWebPresentation(
             cancelPendingInputCheck()
             touchDispatcher.cancelPendingSwipes(target = null, dispatchCancel = false)
             if (customViewHost.isActive()) customViewHost.hide(rootView, webView)
-            if (!keepBackgroundAudio) pausePooledWebViews(webViewPool)
+            if (!keepBackgroundAudio) {
+                pausePooledWebViews(webViewPool)
+                pauseWebTimersIfNeeded()
+            }
             webViewPool.detachAllFromParents()
             webView = null
             webViewSlot = null
@@ -594,14 +616,27 @@ internal class CarWebPresentation(
         }
         target.webChromeClient = buildWebChromeClient(tabId)
         target.webViewClient = buildWebViewClient(tabId)
+        target.removeJavascriptInterface(WebStreamSnifferBridge.JS_BRIDGE_NAME)
+        target.addJavascriptInterface(
+            StreamSnifferJsReceiver { rawUrl, mimeHint, isMaster ->
+                handleSniffedStream(tabId, rawUrl, mimeHint, isMaster)
+            },
+            WebStreamSnifferBridge.JS_BRIDGE_NAME
+        )
         applyUserAgentSettings(target.settings, isDesktopMode)
         target.settings.textZoom = currentTextZoom
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             target.settings.isAlgorithmicDarkeningAllowed = isCarDarkMode
         }
+        val previousView = webView
+        if (previousView != null && previousView !== target) {
+            previousView.evaluateJavascript(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Pause), null)
+            previousView.onPause()
+        }
         (target.parent as? ViewGroup)?.removeView(target)
         slot?.removeAllViews()
         slot?.addView(target, matchParentFrameLayout())
+        resumeWebTimersIfNeeded(target)
         target.onResume()
         target.requestFocus()
         if (existing != null) {
@@ -665,23 +700,9 @@ internal class CarWebPresentation(
                 isAlgorithmicDarkeningAllowed = isCarDarkMode
             }
         }
-        enableThirdPartyCookiesSafely(this)
+        enableThirdPartyCookiesOn(this)
         webChromeClient = buildWebChromeClient(activeTabId)
         webViewClient = buildWebViewClient(activeTabId)
-    }
-
-    private fun enableThirdPartyCookiesSafely(target: WebView) {
-        try {
-            val cookies = CookieManager.getInstance()
-            cookies.setAcceptCookie(true)
-            cookies.setAcceptThirdPartyCookies(target, true)
-        } catch (error: IllegalStateException) {
-            Log.w(TAG, "Unable to enable third-party cookies in current runtime", error)
-        } catch (error: UnsupportedOperationException) {
-            Log.w(TAG, "Unable to enable third-party cookies in current runtime", error)
-        } catch (error: SecurityException) {
-            Log.w(TAG, "Unable to enable third-party cookies in current runtime", error)
-        }
     }
 
     private fun applyUserAgentSettings(settings: WebSettings, desktopMode: Boolean) {
@@ -760,8 +781,19 @@ internal class CarWebPresentation(
                 callbacks.onAdBlocked(tabId)
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(EMPTY_BYTES))
             }
-            if (!isMainFrame && !urlString.isNullOrBlank()) {
-                BrowserStreamDetector.detect(urlString, lastTitle)?.let { detected ->
+            if (!isMainFrame && BrowserStreamDetector.hasStreamCandidateHint(urlString)) {
+                val fallbackUa =
+                    if (isDesktopMode) BrowserUiState.DESKTOP_USER_AGENT else defaultUserAgent.orEmpty()
+                val alreadyCheckedAdBlock =
+                    enabled && (pageHost == null || !BrowserSiteSettingsResolver.isHostAllowlisted(pageHost, allowlist))
+                detectBrowserStreamForRequest(
+                    urlString = urlString!!,
+                    request = request,
+                    pageTitle = lastTitle,
+                    fallbackReferer = lastUrl,
+                    fallbackUserAgent = fallbackUa,
+                    skipAdBlockCheck = alreadyCheckedAdBlock
+                )?.let { detected ->
                     callbacks.onStreamDetected(tabId, detected)
                 }
             }
@@ -794,6 +826,9 @@ internal class CarWebPresentation(
             lastError = null
             overlayChrome.hideError()
             overlayChrome.updateProgress(lastProgress, lastLoading)
+            if (!isDial) {
+                view?.evaluateJavascript(WebStreamSnifferBridge.INSTALL_SNIFFER_JS, null)
+            }
             publishState(view)
         }
 
@@ -840,7 +875,10 @@ internal class CarWebPresentation(
         }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-            Log.w(TAG, "WebView render process gone (didCrash=${detail?.didCrash()}); recovering tab $tabId")
+            Log.w(
+                PRESENTATION_LOG_TAG,
+                "WebView render process gone (didCrash=${detail?.didCrash()}); recovering tab $tabId"
+            )
             recoverCrashedTab(tabId)
             return true
         }
@@ -850,11 +888,34 @@ internal class CarWebPresentation(
         val activeView = view ?: return
         activeView.evaluateJavascript(WebInputBridge.INSTALL_TRACKER_JS, null)
         activeView.evaluateJavascript(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS, null)
+        if (!isSpeedDial) {
+            activeView.evaluateJavascript(WebStreamSnifferBridge.INSTALL_SNIFFER_JS, null)
+        }
         if (!isSpeedDial && cookieBannerBlockEnabled.get() && !isCurrentHostAllowlisted()) {
             activeView.evaluateJavascript(BrowserCookieBannerCss.INJECT_JS, null)
         }
         if (!isSpeedDial) {
             inspectActiveMedia(activeView)
+        }
+    }
+
+    private fun handleSniffedStream(tabId: String, rawUrl: String?, mimeHint: String?, isMaster: Boolean) {
+        runOnMain(mainHandler) {
+            if (tabId != activeTabId || isSpeedDialActive) return@runOnMain
+            val fallbackUa = if (isDesktopMode) BrowserUiState.DESKTOP_USER_AGENT else defaultUserAgent.orEmpty()
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = rawUrl,
+                contentType = mimeHint,
+                isMasterPlaylist = isMaster,
+                pageTitle = lastTitle,
+                userAgent = fallbackUa,
+                referer = lastUrl,
+                cookieProvider = { safeUrl ->
+                    runCatching { CookieManager.getInstance().getCookie(safeUrl) }.getOrNull().orEmpty()
+                }
+            )?.let { detected ->
+                callbacks.onStreamDetected(tabId, detected)
+            }
         }
     }
 
@@ -876,6 +937,20 @@ internal class CarWebPresentation(
                 recreated.loadUrl(recoveryUrl)
                 publishState(recreated)
             }
+        }
+    }
+
+    private fun pauseWebTimersIfNeeded() {
+        if (!webViewPool.timersPaused) {
+            (webView ?: webViewPool.allViews().firstOrNull())?.pauseTimers()
+            webViewPool.timersPaused = true
+        }
+    }
+
+    private fun resumeWebTimersIfNeeded(preferredView: WebView? = null) {
+        if (webViewPool.timersPaused) {
+            (preferredView ?: webView ?: webViewPool.allViews().firstOrNull())?.resumeTimers()
+            webViewPool.timersPaused = false
         }
     }
 
@@ -936,6 +1011,7 @@ internal class CarWebPresentation(
         webViewSlot = null
         rootView = null
         val destroyAction = {
+            resumeWebTimersIfNeeded()
             customViewHost.cleanup(container)
             overlayChrome.cleanup()
             container?.removeAllViews()
@@ -944,14 +1020,7 @@ internal class CarWebPresentation(
         runOnMain(mainHandler, destroyAction)
     }
 
-    private fun matchParentLayout(): ViewGroup.LayoutParams =
-        ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-
-    private fun matchParentFrameLayout(): FrameLayout.LayoutParams =
-        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-
     private companion object {
-        const val TAG = "CarWebPresentation"
         const val VOID_BACKGROUND_COLOR = 0xFF07080A.toInt()
         const val INPUT_CHECK_DELAY_MS = 120L
         const val FLING_DISTANCE_FACTOR = 0.14f
@@ -1172,10 +1241,67 @@ private fun applyInitialWindowLayout(window: android.view.Window?, metrics: andr
     }
 }
 
+private const val PRESENTATION_LOG_TAG = "CarWebPresentation"
+
+private fun matchParentLayout(): ViewGroup.LayoutParams =
+    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+private fun matchParentFrameLayout(): FrameLayout.LayoutParams =
+    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+private fun enableThirdPartyCookiesOn(target: WebView) {
+    try {
+        val cookies = CookieManager.getInstance()
+        cookies.setAcceptCookie(true)
+        cookies.setAcceptThirdPartyCookies(target, true)
+    } catch (error: IllegalStateException) {
+        Log.w(PRESENTATION_LOG_TAG, "Unable to enable third-party cookies in current runtime", error)
+    } catch (error: UnsupportedOperationException) {
+        Log.w(PRESENTATION_LOG_TAG, "Unable to enable third-party cookies in current runtime", error)
+    } catch (error: SecurityException) {
+        Log.w(PRESENTATION_LOG_TAG, "Unable to enable third-party cookies in current runtime", error)
+    }
+}
+
+@Suppress("LongParameterList")
+private fun detectBrowserStreamForRequest(
+    urlString: String,
+    request: WebResourceRequest?,
+    pageTitle: String,
+    fallbackReferer: String,
+    fallbackUserAgent: String,
+    skipAdBlockCheck: Boolean
+): BrowserDetectedStream? {
+    val headers = request?.requestHeaders
+    val userAgent = findHeaderIgnoreCase(headers, "User-Agent").ifBlank { fallbackUserAgent }
+    val referer = findHeaderIgnoreCase(headers, "Referer").ifBlank { fallbackReferer }
+    val origin = findHeaderIgnoreCase(headers, "Origin")
+    val cookie = runCatching { CookieManager.getInstance().getCookie(urlString) }.getOrNull().orEmpty()
+    return BrowserStreamDetector.detect(
+        rawUrl = urlString,
+        pageTitle = pageTitle,
+        userAgent = userAgent,
+        referer = referer,
+        origin = origin,
+        cookie = cookie,
+        skipAdBlockCheck = skipAdBlockCheck
+    )
+}
+
+private fun findHeaderIgnoreCase(headers: Map<String, String>?, name: String): String =
+    headers?.entries?.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value.orEmpty()
+
 private fun pausePooledWebViews(pool: BrowserWebViewPool) {
     pool.allViews().forEach { view ->
         view.evaluateJavascript(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Pause), null)
         view.onPause()
+    }
+}
+
+private class StreamSnifferJsReceiver(private val onDetected: (String?, String?, Boolean) -> Unit) {
+    @JavascriptInterface
+    fun onStreamDetected(url: String?, mimeHint: String?, isMaster: Boolean) {
+        onDetected(url, mimeHint, isMaster)
     }
 }
 

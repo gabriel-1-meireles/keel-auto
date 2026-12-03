@@ -129,6 +129,14 @@ class AppCarBrowserController(
         browserController.toggleBackgroundAudio()
     }
 
+    override fun toggleEcoMode() {
+        browserController.toggleEcoMode()
+    }
+
+    override fun enterVideoFullscreen() {
+        browserController.enterVideoFullscreen()
+    }
+
     override fun togglePrivateMode() {
         browserController.togglePrivateMode()
     }
@@ -294,6 +302,7 @@ private fun BrowserUiState.toCarBrowserState(): CarBrowserState {
         isAdBlockEnabled = isAdBlockEnabled,
         isCookieBannerBlockEnabled = isCookieBannerBlockEnabled,
         isBackgroundAudioEnabled = isBackgroundAudioEnabled,
+        isEcoModeEnabled = isEcoModeEnabled,
         isPrivateMode = isPrivateMode,
         blockedAdCount = blockedAdCount,
         currentHost = host,

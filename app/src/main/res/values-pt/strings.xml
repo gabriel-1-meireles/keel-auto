@@ -129,6 +129,8 @@
     <string name="browser_adblock_count">AdBlock (%1$d)</string>
     <string name="browser_cookie_banner">Anti-Cookies</string>
     <string name="browser_bg_audio">Áudio 2.º Plano</string>
+    <string name="browser_eco_mode">Modo Eco do Browser (720p · 30 fps)</string>
+    <string name="browser_stream_detected_osd">Stream detetado — Sites > Abrir no Player</string>
     <string name="browser_private_mode">Modo Privado</string>
 
     <string name="browser_bookmark_edit">Editar favorito</string>
@@ -361,6 +363,7 @@
     <string name="browser_adblock_hint">Filtra anúncios e trackers durante a navegação no carro</string>
     <string name="browser_cookie_banner_hint">Oculta automaticamente avisos intrusivos de cookies</string>
     <string name="browser_bg_audio_hint">Mantém áudio da página ativo ao mudar de aplicação</string>
+    <string name="browser_eco_mode_hint">Limita o browser a 720p e 30 fps para poupar bateria</string>
     <string name="browser_private_mode_hint">Navega sem guardar histórico ou cookies nesta sessão</string>
     <string name="state_expanded">Expandido</string>
     <string name="state_collapsed">Recolhido</string>

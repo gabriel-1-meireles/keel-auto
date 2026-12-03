@@ -54,3 +54,6 @@ captures/
 # Added by keel-ai-harness
 .worktrees/
 .env.worktree
+
+# E2E test artifacts
+e2e/artifacts/

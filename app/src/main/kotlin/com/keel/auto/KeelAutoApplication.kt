@@ -143,7 +143,7 @@ class KeelAutoApplication :
 
     private val browserControllerLazy =
         lazy {
-            OffscreenBrowserController(applicationContext)
+            OffscreenBrowserController(applicationContext).also(::observeBrowserController)
         }
     private val browserController: OffscreenBrowserController by browserControllerLazy
 
@@ -245,7 +245,7 @@ class KeelAutoApplication :
             browserController = browserController,
             scope = appScope,
             onBrowserActivated = { videoSource.selectMode(CarVideoSourceMode.WEB_BROWSER) },
-            onOpenStreamInMediaPlayer = { url, title -> playMediaUri(url, title) }
+            onOpenStreamInMediaPlayer = { _, _ -> openDetectedBrowserStreamInMediaPlayer() }
         )
     }
 
@@ -349,6 +349,7 @@ class KeelAutoApplication :
         if (rendererLazy.isInitialized()) {
             mirrorRenderer.setRenderQuality(quality)
         }
+        MirroringRuntime.requestCaptureSizeRefresh()
     }
 
     /** Updates whether Android Auto should auto-resume the last media or browser mode on connect. */
@@ -396,6 +397,14 @@ class KeelAutoApplication :
     /** Toggles lightweight ad/tracker blocking in the offscreen browser. */
     fun toggleBrowserAdBlock() {
         browserController.toggleAdBlock()
+    }
+
+    /** Toggles opt-in Browser Eco Mode (`720p` viewport + `30 fps` GL pacing). */
+    fun toggleBrowserEcoMode(): Boolean = browserController.toggleEcoMode()
+
+    /** Requests native fullscreen on the active HTML5 `<video>` element in the offscreen browser. */
+    fun enterBrowserVideoFullscreen() {
+        browserController.enterVideoFullscreen()
     }
 
     /** Updates the active search engine for non-URL browser address-bar queries. */
@@ -468,11 +477,28 @@ class KeelAutoApplication :
     }
 
     /** Switches the car surface to `MEDIA_PLAYER` when [uri] is valid and starts playback on Media3. */
-    fun playMediaUri(uri: String, title: String = ""): Boolean {
+    @Suppress("LongParameterList")
+    fun playMediaUri(
+        uri: String,
+        title: String = "",
+        userAgent: String = "",
+        referer: String = "",
+        origin: String = "",
+        cookie: String = "",
+        mimeType: String = ""
+    ): Boolean {
         if (mediaPlayerController.isValidPlayableUri(uri)) {
             videoSource.selectMode(CarVideoSourceMode.MEDIA_PLAYER)
         }
-        return mediaPlayerController.playUri(uri, title)
+        return mediaPlayerController.playUri(
+            uri = uri,
+            title = title,
+            userAgent = userAgent,
+            referer = referer,
+            origin = origin,
+            cookie = cookie,
+            mimeType = mimeType
+        )
     }
 
     /** Loads [url] or search phrase in the offscreen WebView and switches to `WEB_BROWSER` when valid. */
@@ -487,7 +513,16 @@ class KeelAutoApplication :
     /** Transfers the currently detected browser video stream into `:feature:media-player`. */
     fun openDetectedBrowserStreamInMediaPlayer(): Boolean {
         val stream = browserController.uiState.value.detectedStream ?: return false
-        return playMediaUri(stream.url, stream.pageTitle)
+        browserController.pauseForStreamHandoff()
+        return playMediaUri(
+            uri = stream.url,
+            title = stream.pageTitle,
+            userAgent = stream.userAgent,
+            referer = stream.referer,
+            origin = stream.origin,
+            cookie = stream.cookie,
+            mimeType = stream.mimeHint
+        )
     }
 
     /** Exposes the shared [OffscreenBrowserController] to phone browser UI actions in `:app`. */
@@ -631,6 +666,31 @@ class KeelAutoApplication :
             .drop(1)
             .onEach { viewportMode ->
                 appPreferencesStore.saveViewportMode(viewportMode)
+            }
+            .launchIn(appScope)
+    }
+
+    private fun observeBrowserController(controller: OffscreenBrowserController) {
+        controller.uiState
+            .map { it.isEcoModeEnabled }
+            .distinctUntilChanged()
+            .drop(1)
+            .onEach { enabled ->
+                if (videoSourceLazy.isInitialized()) {
+                    videoSource.onBrowserEcoModeChanged(enabled)
+                }
+            }
+            .launchIn(appScope)
+        controller.uiState
+            .map { it.detectedStream?.url }
+            .distinctUntilChanged()
+            .filterNotNull()
+            .onEach {
+                if (videoSourceLazy.isInitialized() &&
+                    videoSource.activeMode.value == CarVideoSourceMode.WEB_BROWSER
+                ) {
+                    mirrorRenderer.showOsd(getString(R.string.browser_stream_detected_osd))
+                }
             }
             .launchIn(appScope)
     }

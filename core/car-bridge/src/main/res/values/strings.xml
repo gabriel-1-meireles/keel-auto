@@ -80,6 +80,11 @@
     <string name="car_browser_bg_audio_title">Background Audio</string>
     <string name="car_browser_bg_audio_on">Keep playing when switching modes</string>
     <string name="car_browser_bg_audio_off">Pause when switching modes</string>
+    <string name="car_browser_eco_mode_title">Eco Mode (720p / 30 fps)</string>
+    <string name="car_browser_eco_mode_on">Enabled (lower battery usage)</string>
+    <string name="car_browser_eco_mode_off">Disabled (native resolution &amp; FPS)</string>
+    <string name="car_browser_video_fullscreen_title">Video Fullscreen</string>
+    <string name="car_browser_video_fullscreen_desc">Expand active video to save GPU</string>
     <string name="car_browser_private_mode_title">Private Mode</string>
     <string name="car_browser_private_mode_on">Enabled (no history)</string>
     <string name="car_browser_private_mode_off">Disabled</string>

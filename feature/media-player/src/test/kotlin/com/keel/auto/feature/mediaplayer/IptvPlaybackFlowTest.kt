@@ -26,6 +26,10 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import okhttp3.Interceptor
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -156,6 +160,126 @@ class IptvPlaybackFlowTest {
         assertEquals(beforeSeekDefault + 2, fakePlayer.seekToDefaultPositionCount)
         assertEquals(MediaPlayerStatus.ERROR, controller.uiState.value.status)
         controller.release()
+    }
+
+    @Test
+    fun browserHandoffPlayUriForwardsHeadersAndScopesCookieToMatchingDomainOnly() {
+        val registry = StreamHeaderRegistry()
+        val handoffItem =
+            MediaSourceItem(
+                id = "browser_live",
+                title = "TVI Direto",
+                uri = "https://video-auth6.iol.pt/live_tvi/live_tvi/playlist.m3u8",
+                userAgent = "Mozilla/5.0 Chrome/131.0.0.0",
+                referer = "https://tviplayer.iol.pt/direto",
+                origin = "https://tviplayer.iol.pt",
+                cookie = "sid=abc123; wmsAuth=xyz\r\nX-Injected: bad"
+            )
+        registry.registerItems(listOf(handoffItem), activeItem = handoffItem)
+
+        val exactSpec =
+            MediaPlayerEngine.applyRequestHeaders(DataSpec(TestJvmUri.of(handoffItem.uri)), registry)
+        assertEquals("Mozilla/5.0 Chrome/131.0.0.0", exactSpec.httpRequestHeaders["User-Agent"])
+        assertEquals("https://tviplayer.iol.pt/direto", exactSpec.httpRequestHeaders["Referer"])
+        assertEquals("https://tviplayer.iol.pt", exactSpec.httpRequestHeaders["Origin"])
+        assertEquals("sid=abc123; wmsAuth=xyzX-Injected: bad", exactSpec.httpRequestHeaders["Cookie"])
+
+        val subdomainSpec =
+            MediaPlayerEngine.applyRequestHeaders(
+                DataSpec(TestJvmUri.of("https://edge.video-auth6.iol.pt/live_tvi/seg01.ts")),
+                registry
+            )
+        assertEquals("sid=abc123; wmsAuth=xyzX-Injected: bad", subdomainSpec.httpRequestHeaders["Cookie"])
+
+        val crossDomainSpec =
+            MediaPlayerEngine.applyRequestHeaders(
+                DataSpec(TestJvmUri.of("https://thirdparty.example.net/redirect/seg01.ts")),
+                registry
+            )
+        assertNull(crossDomainSpec.httpRequestHeaders["Cookie"])
+        assertEquals("https://tviplayer.iol.pt/direto", crossDomainSpec.httpRequestHeaders["Referer"])
+
+        // HTTPS -> HTTP downgrade must also suppress Secure browser cookies on the same host
+        val downgradeSpec =
+            MediaPlayerEngine.applyRequestHeaders(
+                DataSpec(TestJvmUri.of("http://video-auth6.iol.pt/live_tvi/seg01.ts")),
+                registry
+            )
+        assertNull(downgradeSpec.httpRequestHeaders["Cookie"])
+
+        val fakePlayer = FlowFakePlayer()
+        val controller = createFlowController(fakePlayer)
+        assertTrue(
+            controller.playUri(
+                uri = handoffItem.uri,
+                title = "TVI Direto",
+                userAgent = handoffItem.userAgent,
+                referer = handoffItem.referer,
+                origin = handoffItem.origin,
+                cookie = "sid=abc123"
+            )
+        )
+        val current = controller.uiState.value.currentItem
+        assertNotNull(current)
+        assertEquals(handoffItem.referer, current!!.referer)
+        assertEquals(handoffItem.origin, current.origin)
+        assertEquals("sid=abc123", current.cookie)
+        controller.release()
+    }
+
+    @Test
+    fun redirectCookieScrubInterceptorStripsCrossHostAndDowngradeAndRedactsToString() {
+        val registry = StreamHeaderRegistry()
+        val handoffItem =
+            MediaSourceItem(
+                id = "browser_live",
+                title = "TVI Direto",
+                uri = "https://video-auth6.iol.pt/live_tvi/live_tvi/playlist.m3u8",
+                cookie = "sid=abc123"
+            )
+        registry.registerItems(listOf(handoffItem), activeItem = handoffItem)
+
+        assertTrue(!handoffItem.toString().contains("abc123"))
+        assertTrue(handoffItem.toString().contains("<redacted>"))
+        val resolvedHeaders = registry.resolveForUri(handoffItem.uri)
+        assertNotNull(resolvedHeaders)
+        assertTrue(!resolvedHeaders.toString().contains("abc123"))
+        assertTrue(resolvedHeaders.toString().contains("<redacted>"))
+
+        val interceptor = RedirectCookieScrubInterceptor(registry)
+        val sameHostCaptured = runInterceptor(interceptor, "https://edge.video-auth6.iol.pt/seg.ts", "sid=abc123")
+        assertEquals("sid=abc123", sameHostCaptured.header("Cookie"))
+        val crossHostCaptured = runInterceptor(interceptor, "https://other-cdn.example.net/seg.ts", "sid=abc123")
+        assertNull(crossHostCaptured.header("Cookie"))
+        val httpDowngradeCaptured = runInterceptor(interceptor, "http://video-auth6.iol.pt/seg.ts", "sid=abc123")
+        assertNull(httpDowngradeCaptured.header("Cookie"))
+    }
+
+    private fun runInterceptor(interceptor: Interceptor, url: String, cookie: String): Request {
+        var proceeded: Request? = null
+        val initial = Request.Builder().url(url).header("Cookie", cookie).build()
+        val chain =
+            Proxy.newProxyInstance(
+                Interceptor.Chain::class.java.classLoader,
+                arrayOf(Interceptor.Chain::class.java)
+            ) { _, method, args ->
+                when (method.name) {
+                    "request" -> initial
+                    "proceed" -> {
+                        val req = args!![0] as Request
+                        proceeded = req
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .build()
+                    }
+                    else -> null
+                }
+            } as Interceptor.Chain
+        interceptor.intercept(chain)
+        return checkNotNull(proceeded)
     }
 
     @Test

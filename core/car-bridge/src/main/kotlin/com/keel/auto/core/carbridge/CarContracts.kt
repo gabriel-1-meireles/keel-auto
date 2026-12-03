@@ -173,6 +173,7 @@ data class CarBrowserState(
     val isAdBlockEnabled: Boolean = true,
     val isCookieBannerBlockEnabled: Boolean = true,
     val isBackgroundAudioEnabled: Boolean = false,
+    val isEcoModeEnabled: Boolean = false,
     val isPrivateMode: Boolean = false,
     val blockedAdCount: Int = 0,
     val currentHost: String? = null,
@@ -226,6 +227,10 @@ interface CarBrowserController {
     fun toggleCookieBannerBlock(): Unit = Unit
 
     fun toggleBackgroundAudio(): Unit = Unit
+
+    fun toggleEcoMode(): Unit = Unit
+
+    fun enterVideoFullscreen(): Unit = Unit
 
     fun togglePrivateMode(): Unit = Unit
 

@@ -40,8 +40,21 @@ data class IptvPlaylist(
 )
 
 /** Per-request HTTP headers resolved for playlist fetching and ExoPlayer playback. */
-data class StreamHttpHeaders(val userAgent: String = "", val referer: String = "", val origin: String = "") {
-    fun isEmpty(): Boolean = userAgent.isBlank() && referer.isBlank() && origin.isBlank()
+data class StreamHttpHeaders(
+    val userAgent: String = "",
+    val referer: String = "",
+    val origin: String = "",
+    val cookie: String = "",
+    val cookieDomain: String = "",
+    val cookieSecureOnly: Boolean = false
+) {
+    fun isEmpty(): Boolean = userAgent.isBlank() && referer.isBlank() && origin.isBlank() && cookie.isBlank()
+
+    override fun toString(): String {
+        val redactedCookie = if (cookie.isBlank()) "" else "<redacted>"
+        return "StreamHttpHeaders(userAgent=$userAgent, referer=$referer, origin=$origin, " +
+            "cookie=$redactedCookie, cookieDomain=$cookieDomain, cookieSecureOnly=$cookieSecureOnly)"
+    }
 }
 
 /** Group visibility summary for a managed playlist. */

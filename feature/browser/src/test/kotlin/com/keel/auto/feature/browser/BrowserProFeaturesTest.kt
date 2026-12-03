@@ -54,6 +54,11 @@ class BrowserProFeaturesTest {
         assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.SetVolume(5f)).contains("1.00"))
         assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Next).contains(".ytp-next-button"))
         assertTrue(WebMediaBridge.buildCommandScript(BrowserMediaCommand.Previous).contains(".ytp-prev-button"))
+        val fullscreenJs = WebMediaBridge.buildCommandScript(BrowserMediaCommand.EnterFullscreen)
+        assertTrue(fullscreenJs.contains("requestFullscreen"))
+        assertTrue(fullscreenJs.contains("webkitEnterFullscreen"))
+        assertTrue(fullscreenJs.contains("__keel_cinema_video"))
+        assertTrue(fullscreenJs.contains("VIDEO"))
 
         val parsed =
             WebMediaBridge.parseMediaStateResult(
@@ -90,6 +95,52 @@ class BrowserProFeaturesTest {
         assertNull(BrowserStreamDetector.detect("https://ads.doubleclick.net/video.mp4"))
         assertNull(BrowserStreamDetector.detect("javascript:alert(1)"))
         assertNull(BrowserStreamDetector.detect("file:///sdcard/video.mp4"))
+
+        // Fast-path filters out static assets and segments without allocating URI
+        assertFalse(BrowserStreamDetector.hasStreamCandidateHint("https://tviplayer.iol.pt/app.js"))
+        assertFalse(BrowserStreamDetector.hasStreamCandidateHint("https://video-auth6.iol.pt/seg01.ts"))
+        assertTrue(BrowserStreamDetector.hasStreamCandidateHint("https://video-auth6.iol.pt/live_tvi/playlist.m3u8"))
+
+        // Header/cookie enrichment + origin derivation + master vs sub-playlist priority
+        val master =
+            BrowserStreamDetector.detect(
+                rawUrl = "https://video-auth6.iol.pt/live_tvi/playlist.m3u8?wmsAuthSign=tok",
+                pageTitle = "TVI Direto",
+                userAgent = "Mozilla/5.0 Chrome/131.0.0.0",
+                referer = "https://tviplayer.iol.pt/direto",
+                cookie = "sid=1",
+                skipAdBlockCheck = true
+            )
+        assertNotNull(master)
+        assertTrue(master!!.isMasterPlaylist)
+        assertEquals("https://tviplayer.iol.pt", master.origin)
+        assertEquals("sid=1", master.cookie)
+        assertFalse(master.toString().contains("sid=1"))
+        assertTrue(master.toString().contains("<redacted>"))
+
+        val subPlaylist =
+            BrowserStreamDetector.detect(
+                rawUrl = "https://video-auth6.iol.pt/live_tvi/chunklist_b1200000.m3u8",
+                pageTitle = "TVI Direto",
+                referer = "https://tviplayer.iol.pt/direto",
+                skipAdBlockCheck = true
+            )
+        assertNotNull(subPlaylist)
+        assertFalse(subPlaylist!!.isMasterPlaylist)
+        assertFalse(BrowserStreamDetector.shouldReplace(master, subPlaylist))
+        assertFalse(BrowserStreamDetector.shouldReplace(master, master.copy()))
+        assertTrue(BrowserStreamDetector.shouldReplace(subPlaylist, master))
+
+        val nimbleSub =
+            BrowserStreamDetector.detect(
+                rawUrl = "https://video-auth6.iol.pt/live_tvi/edge_servers/tvi-480p/chunks.m3u8?wmsAuthSign=tok",
+                pageTitle = "TVI Direto",
+                referer = "https://tviplayer.iol.pt/direto",
+                skipAdBlockCheck = true
+            )
+        assertNotNull(nimbleSub)
+        assertFalse(nimbleSub!!.isMasterPlaylist)
+        assertFalse(BrowserStreamDetector.shouldReplace(master, nimbleSub))
     }
 
     @Test
@@ -249,7 +300,16 @@ class BrowserProFeaturesTest {
         assertTrue("Expected curated adblock asset with >= 200 domains, got ${parsed.size}", parsed.size >= 200)
         assertTrue(parsed.contains("doubleclick.net"))
         assertTrue(parsed.contains("outbrain.com"))
+        assertTrue(parsed.contains("adsterra.com"))
+        assertTrue(parsed.contains("coinhive.com"))
+        assertTrue(parsed.contains("clarity.ms"))
         assertFalse(parsed.contains("youtube.com"))
+        assertFalse(parsed.contains("jwpcdn.com"))
+        assertFalse(parsed.contains("iol.pt"))
+        assertFalse(parsed.contains("tviplayer.iol.pt"))
+        assertFalse(parsed.contains("akamaihd.net"))
+        assertFalse(parsed.contains("cloudfront.net"))
+        assertFalse(parsed.contains("fastly.net"))
 
         val presentationSrc =
             resolveBrowserFile("src/main/kotlin/com/keel/auto/feature/browser/CarWebPresentation.kt").readText()
@@ -264,6 +324,98 @@ class BrowserProFeaturesTest {
         assertTrue(presentationSrc.contains("fun dispatchFling("))
         assertTrue(presentationSrc.contains("fun dispatchScale("))
         assertTrue(presentationSrc.contains("zoomBy("))
+        assertTrue(presentationSrc.contains("previousView.onPause()"))
+        assertTrue(presentationSrc.contains("pauseTimers()"))
+        assertTrue(presentationSrc.contains("resumeTimers()"))
+        assertTrue(presentationSrc.contains("pauseActiveMediaForHandoff()"))
+        assertTrue(presentationSrc.contains("hasStreamCandidateHint"))
+        assertTrue(presentationSrc.contains("WebStreamSnifferBridge.INSTALL_SNIFFER_JS"))
+    }
+
+    @Test
+    fun streamDetectorSupportsEncodedProxyUrlsAndDisguisedPlaylists() {
+        val encodedProxyUrl = "https://proxy.example.com/v2?url=https%3A%2F%2Fcdn.example.net%2Fmaster%2Em3u8"
+        assertTrue(BrowserStreamDetector.hasStreamCandidateHint(encodedProxyUrl))
+        val detectedProxy = BrowserStreamDetector.detect(encodedProxyUrl, pageTitle = "Movie")
+        assertNotNull(detectedProxy)
+        assertEquals("application/x-mpegURL", detectedProxy?.mimeHint)
+
+        val sniffedMaster =
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://proxy.watched.example/v2/stream/9f8a7b6c",
+                contentType = "application/vnd.apple.mpegurl; charset=utf-8",
+                isMasterPlaylist = true,
+                pageTitle = "Interstellar",
+                referer = "https://watched.example/movie/157336",
+                cookie = "sid=secret"
+            )
+        assertNotNull(sniffedMaster)
+        assertEquals("application/x-mpegURL", sniffedMaster?.mimeHint)
+        assertTrue(sniffedMaster?.isMasterPlaylist == true)
+        assertEquals("https://watched.example", sniffedMaster?.origin)
+        assertFalse(sniffedMaster.toString().contains("sid=secret"))
+
+        val sniffedVariant =
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://proxy.watched.example/v2/stream/variant-1080",
+                contentType = "application/x-mpegURL",
+                isMasterPlaylist = false
+            )
+        assertNotNull(sniffedVariant)
+        assertFalse(BrowserStreamDetector.shouldReplace(sniffedMaster, sniffedVariant!!))
+
+        val disguisedJpgPlaylist =
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://cdn.example.surf/m/5ea0f671.jpg?grant=token",
+                contentType = "application/x-mpegURL",
+                isMasterPlaylist = true,
+                pageTitle = "Interstellar"
+            )
+        assertNotNull(disguisedJpgPlaylist)
+        assertEquals("application/x-mpegURL", disguisedJpgPlaylist?.mimeHint)
+    }
+
+    @Test
+    fun streamDetectorContentSnifferRejectsUnsafeUrlsAndSegments() {
+        assertNull(
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://cdn.example.surf/m/seg001.ts",
+                contentType = "application/x-mpegURL",
+                isMasterPlaylist = false
+            )
+        )
+        var cookieLookupCalled = false
+        assertNull(
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "javascript:alert(1)",
+                contentType = "application/x-mpegURL",
+                isMasterPlaylist = true,
+                cookieProvider = {
+                    cookieLookupCalled = true
+                    "sid=should-not-run"
+                }
+            )
+        )
+        assertFalse(cookieLookupCalled)
+        assertNull(
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://ads.doubleclick.net/proxy/stream",
+                contentType = "application/x-mpegURL",
+                isMasterPlaylist = true
+            )
+        )
+        assertNull(
+            BrowserStreamDetector.detectFromContentSniffer(
+                rawUrl = "https://proxy.watched.example/v2/stream/1",
+                contentType = "text/html",
+                isMasterPlaylist = false
+            )
+        )
+        assertTrue(WebStreamSnifferBridge.INSTALL_SNIFFER_JS.contains("#EXTM3U"))
+        assertTrue(WebStreamSnifferBridge.INSTALL_SNIFFER_JS.contains("#EXT-X-STREAM-INF"))
+        assertTrue(WebStreamSnifferBridge.INSTALL_SNIFFER_JS.contains("getReader"))
+        assertTrue(WebStreamSnifferBridge.INSTALL_SNIFFER_JS.contains("reader.cancel()"))
+        assertTrue(WebStreamSnifferBridge.INSTALL_SNIFFER_JS.contains(WebStreamSnifferBridge.JS_BRIDGE_NAME))
     }
 
     private fun resolveBrowserFile(relativeFromModule: String): File {

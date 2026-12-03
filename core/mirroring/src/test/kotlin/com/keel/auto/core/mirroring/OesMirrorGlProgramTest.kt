@@ -17,7 +17,7 @@ class OesMirrorGlProgramTest {
     @Test
     fun sharpFragmentShaderDownscaleBranchUsesFiveTextureLookups() {
         val shader = OesMirrorGlProgram.SHARP_FRAGMENT_SHADER
-        val downscaleBranch = shader.substringAfter("if (minScale < 0.85)").substringBefore("} else {")
+        val downscaleBranch = shader.substringAfter("if (vMinScale < 0.85)").substringBefore("} else {")
         val lookupCount = Regex("texture2D\\(").findAll(downscaleBranch).count()
 
         assertEquals(5, lookupCount)
@@ -35,6 +35,66 @@ class OesMirrorGlProgramTest {
             assertTrue(shader.contains("min(color * 255.0, vec3(1.0))"))
         }
         assertTrue(balanced.contains("uAmbientMode < 0.5 && (uBrightnessBoost.x < 0.999"))
+    }
+
+    @Test
+    fun fragmentShadersUseMediumpColorPrecisionWithHighpUvGuard() {
+        val balanced = OesMirrorGlProgram.BALANCED_FRAGMENT_SHADER
+        val sharp = OesMirrorGlProgram.SHARP_FRAGMENT_SHADER
+        listOf(balanced, sharp).forEach { shader ->
+            assertTrue(shader.contains("precision mediump float;"))
+            assertFalse(shader.contains("precision highp float;"))
+            assertTrue(shader.contains("#ifdef GL_FRAGMENT_PRECISION_HIGH"))
+            assertTrue(shader.contains("varying highp vec2 vTexCoord;"))
+        }
+        assertTrue(sharp.contains("varying highp vec2 vDstStepX;"))
+        assertTrue(sharp.contains("varying highp vec2 vSrcStepY;"))
+        // GLSL ES 1.00 §4.3.5: fragment shaders with mediump default must not redeclare highp vertex uniforms
+        listOf(balanced, sharp).forEach { shader ->
+            assertFalse(shader.contains("uniform vec2 uSourceSize;"))
+            assertFalse(shader.contains("uniform vec2 uDrawnSize;"))
+            assertFalse(shader.contains("uniform vec2 uResolution;"))
+            assertFalse(shader.contains("uniform mat4 uTexMatrix;"))
+        }
+    }
+
+    @Test
+    fun computePillarboxStripsEliminatesCenterOverdrawAcrossLayouts() {
+        val visible = ViewportRect(0f, 0f, 1280f, 720f)
+
+        // Lateral pillarbox (portrait phone on landscape head unit)
+        val portraitDrawn = ViewportRect(478f, 0f, 802f, 720f)
+        val lateralStrips = OesMirrorGlProgram.computePillarboxStrips(visible, portraitDrawn)
+        assertEquals(
+            listOf(
+                ViewportRect(0f, 0f, 478f, 720f),
+                ViewportRect(802f, 0f, 1280f, 720f)
+            ),
+            lateralStrips
+        )
+
+        // Vertical letterbox
+        val letterboxDrawn = ViewportRect(0f, 100f, 1280f, 620f)
+        val verticalStrips = OesMirrorGlProgram.computePillarboxStrips(visible, letterboxDrawn)
+        assertEquals(
+            listOf(
+                ViewportRect(0f, 0f, 1280f, 100f),
+                ViewportRect(0f, 620f, 1280f, 720f)
+            ),
+            verticalStrips
+        )
+
+        // Full coverage -> zero strips
+        assertTrue(OesMirrorGlProgram.computePillarboxStrips(visible, visible).isEmpty())
+
+        // All four edges exposed -> 4 non-overlapping strips covering exact complement of drawnRect
+        val insetDrawn = ViewportRect(200f, 100f, 1000f, 600f)
+        val allFourStrips = OesMirrorGlProgram.computePillarboxStrips(visible, insetDrawn)
+        assertEquals(4, allFourStrips.size)
+        val stripsArea = allFourStrips.sumOf { (it.width() * it.height()).toDouble() }
+        val drawnArea = (insetDrawn.width() * insetDrawn.height()).toDouble()
+        val visibleArea = (visible.width() * visible.height()).toDouble()
+        assertEquals(visibleArea, stripsArea + drawnArea, 0.01)
     }
 
     @Test

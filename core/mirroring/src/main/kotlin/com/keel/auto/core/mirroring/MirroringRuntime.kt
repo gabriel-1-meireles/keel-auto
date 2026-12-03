@@ -31,11 +31,19 @@ interface MirrorInputSurfaceSink {
 
     fun targetOutputDimensions(): Pair<Int, Int>? = null
 
+    fun currentRenderQuality(): MirrorRenderQuality = MirrorRenderQuality.BALANCED
+
+    fun isThermalEcoEnabled(): Boolean = true
+
     fun updateCaptureDimensions(width: Int, height: Int) {}
 }
 
-/** Hooks active VirtualDisplay capture output to pause/resume when another sink takes over. */
-data class MirrorCaptureBinding(val onPause: () -> Unit, val onResume: () -> Unit)
+/** Hooks active VirtualDisplay capture output to pause/resume/resize when another sink or quality changes. */
+data class MirrorCaptureBinding(
+    val onPause: () -> Unit,
+    val onResume: () -> Unit,
+    val onRefreshCaptureSize: () -> Unit = {}
+)
 
 /**
  * In-process runtime hub coordinating MediaProjection consent, MirroringForegroundService,
@@ -62,6 +70,9 @@ object MirroringRuntime {
 
     private val _thermalThrottled = MutableStateFlow(false)
     val thermalThrottled: StateFlow<Boolean> = _thermalThrottled.asStateFlow()
+
+    private val _thermalLevel = MutableStateFlow(MirrorThermalLevel.NONE)
+    val thermalLevel: StateFlow<MirrorThermalLevel> = _thermalLevel.asStateFlow()
 
     private val _deviceLocked = MutableStateFlow(false)
     val deviceLocked: StateFlow<Boolean> = _deviceLocked.asStateFlow()
@@ -98,14 +109,16 @@ object MirroringRuntime {
     }
 
     /** Toggles the GL privacy curtain without tearing down the single-use MediaProjection token. */
-    fun togglePrivacyCurtain(): Boolean {
+    fun togglePrivacyCurtain(): Boolean = synchronized(stateLock) {
         val next = !_privacyCurtainActive.value
         _privacyCurtainActive.value = next
-        return next
+        next
     }
 
     fun setPrivacyCurtainActive(active: Boolean) {
-        _privacyCurtainActive.value = active
+        synchronized(stateLock) {
+            _privacyCurtainActive.value = active
+        }
     }
 
     fun setCapturedContentVisible(visible: Boolean) {
@@ -113,7 +126,26 @@ object MirroringRuntime {
     }
 
     fun setThermalThrottled(throttled: Boolean) {
-        _thermalThrottled.value = throttled
+        synchronized(stateLock) {
+            _thermalThrottled.value = throttled
+            _thermalLevel.value =
+                if (throttled) {
+                    if (_thermalLevel.value == MirrorThermalLevel.NONE) {
+                        MirrorThermalLevel.MODERATE_OR_HIGHER
+                    } else {
+                        _thermalLevel.value
+                    }
+                } else {
+                    MirrorThermalLevel.NONE
+                }
+        }
+    }
+
+    fun setThermalLevel(level: MirrorThermalLevel) {
+        synchronized(stateLock) {
+            _thermalLevel.value = level
+            _thermalThrottled.value = level != MirrorThermalLevel.NONE
+        }
     }
 
     fun setDeviceLocked(locked: Boolean) {
@@ -122,6 +154,11 @@ object MirroringRuntime {
 
     fun requestDimmerToggle() {
         dimmerToggleHandler?.invoke()
+    }
+
+    /** Triggers a VirtualDisplay.resize recalculation when render quality or thermal level changes. */
+    fun requestCaptureSizeRefresh() {
+        captureBinding?.onRefreshCaptureSize?.invoke()
     }
 
     /** Pauses or resumes active MediaProjection VirtualDisplay surface binding without stopping projection. */
@@ -157,6 +194,7 @@ object MirroringRuntime {
             _privacyCurtainActive.value = false
             _capturedContentVisible.value = true
             _thermalThrottled.value = false
+            _thermalLevel.value = MirrorThermalLevel.NONE
             _deviceLocked.value = false
             _sessionState.value = MirroringSessionState.WaitingConsent
         }
@@ -189,6 +227,7 @@ object MirroringRuntime {
             _privacyCurtainActive.value = false
             _capturedContentVisible.value = true
             _thermalThrottled.value = false
+            _thermalLevel.value = MirrorThermalLevel.NONE
             _deviceLocked.value = false
             _sessionState.value = MirroringSessionState.WaitingConsent
         }

@@ -216,9 +216,68 @@ class MirrorProFeaturesTest {
             assertFalse(MirroringRuntime.privacyCurtainActive.value)
             assertTrue(MirroringRuntime.capturedContentVisible.value)
             assertFalse(MirroringRuntime.thermalThrottled.value)
+            assertEquals(MirrorThermalLevel.NONE, MirroringRuntime.thermalLevel.value)
             assertFalse(MirroringRuntime.deviceLocked.value)
+
+            var refreshCalls = 0
+            MirroringRuntime.captureBinding =
+                MirrorCaptureBinding(onPause = {}, onResume = {}, onRefreshCaptureSize = { refreshCalls += 1 })
+            MirroringRuntime.setThermalLevel(MirrorThermalLevel.LIGHT)
+            assertEquals(MirrorThermalLevel.LIGHT, MirroringRuntime.thermalLevel.value)
+            assertTrue(MirroringRuntime.thermalThrottled.value)
+            MirroringRuntime.requestCaptureSizeRefresh()
+            assertEquals(1, refreshCalls)
         } finally {
             MirroringRuntime.resetForTest()
         }
+    }
+
+    @Test
+    fun twoTierThermalEcoDowngradesFpsQualityAndAmbientPillarboxProgressively() {
+        val base =
+            MirrorVisualConfig(
+                fpsCap = MirrorFpsCap.FPS_60,
+                ambientPillarboxEnabled = true,
+                thermalEcoEnabled = true
+            )
+
+        // NONE: full speed, requested quality, ambient pillarbox enabled
+        assertEquals(MirrorThermalLevel.NONE, base.effectiveThermalLevel())
+        assertEquals(MirrorFpsCap.FPS_60, base.effectiveFpsCap())
+        assertEquals(
+            MirrorRenderQuality.HIGH_SHARPNESS,
+            base.effectiveRenderQuality(MirrorRenderQuality.HIGH_SHARPNESS)
+        )
+        assertTrue(base.effectiveAmbientPillarboxEnabled())
+
+        // LIGHT: 30 FPS + downgrade HIGH_SHARPNESS -> BALANCED, keeps ambient pillarbox
+        val light = base.copy(thermalLevel = MirrorThermalLevel.LIGHT)
+        assertEquals(MirrorThermalLevel.LIGHT, light.effectiveThermalLevel())
+        assertEquals(MirrorFpsCap.FPS_30, light.effectiveFpsCap())
+        assertEquals(
+            MirrorRenderQuality.BALANCED,
+            light.effectiveRenderQuality(MirrorRenderQuality.HIGH_SHARPNESS)
+        )
+        assertTrue(light.effectiveAmbientPillarboxEnabled())
+
+        // MODERATE_OR_HIGHER: 30 FPS + BALANCED + disables ambient pillarbox
+        val moderate = base.copy(thermalLevel = MirrorThermalLevel.MODERATE_OR_HIGHER)
+        assertEquals(MirrorThermalLevel.MODERATE_OR_HIGHER, moderate.effectiveThermalLevel())
+        assertEquals(MirrorFpsCap.FPS_30, moderate.effectiveFpsCap())
+        assertEquals(
+            MirrorRenderQuality.BALANCED,
+            moderate.effectiveRenderQuality(MirrorRenderQuality.HIGH_SHARPNESS)
+        )
+        assertFalse(moderate.effectiveAmbientPillarboxEnabled())
+
+        // thermalEcoEnabled = false disables all thermal downgrades
+        val ecoOff = moderate.copy(thermalEcoEnabled = false)
+        assertEquals(MirrorThermalLevel.NONE, ecoOff.effectiveThermalLevel())
+        assertEquals(MirrorFpsCap.FPS_60, ecoOff.effectiveFpsCap())
+        assertEquals(
+            MirrorRenderQuality.HIGH_SHARPNESS,
+            ecoOff.effectiveRenderQuality(MirrorRenderQuality.HIGH_SHARPNESS)
+        )
+        assertTrue(ecoOff.effectiveAmbientPillarboxEnabled())
     }
 }
