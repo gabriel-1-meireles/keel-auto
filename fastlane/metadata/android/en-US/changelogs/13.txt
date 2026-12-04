@@ -1,0 +1,3 @@
+v0.1.2.1 — Hotfix: Car Browser Input Screen Auto-Close:
+- Fix CarWebInputScreen closing immediately after tapping an input field in the Car Browser when Android Auto temporarily detaches the navigation surface
+- Resume paused WebView timers before injecting submitted text so form submissions and search inputs trigger reliably

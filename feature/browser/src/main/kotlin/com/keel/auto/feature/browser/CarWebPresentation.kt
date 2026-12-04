@@ -477,6 +477,8 @@ internal class CarWebPresentation(
     fun applyInputText(text: String, submit: Boolean) {
         runOnMain(mainHandler) {
             val activeView = webView ?: return@runOnMain
+            resumeWebTimersIfNeeded(activeView)
+            activeView.onResume()
             activeView.requestFocus()
             activeView.evaluateJavascript(WebInputBridge.buildApplyTextScript(text, submit)) { raw ->
                 if (webView === activeView && submit && WebInputBridge.shouldDispatchNativeEnterKey(raw)) {

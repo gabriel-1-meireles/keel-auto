@@ -110,6 +110,19 @@ class WebInputBridgeTest {
         assertNull(controller.uiState.value.activeInputRequest)
     }
 
+    @Test
+    fun suspendOutputSurfacePreservesActiveInputRequestWhileDetachFromSinkClearsIt() {
+        val controller = createJvmSafeController()
+        val request = BrowserInputRequest(requestId = 101L, initialText = "keel", hint = "Search")
+
+        setUiState(controller, controller.uiState.value.copy(activeInputRequest = request))
+        controller.suspendOutputSurface()
+        assertEquals(request, controller.uiState.value.activeInputRequest)
+
+        controller.detachFromSink()
+        assertNull(controller.uiState.value.activeInputRequest)
+    }
+
     private fun createJvmSafeController(): OffscreenBrowserController {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe")

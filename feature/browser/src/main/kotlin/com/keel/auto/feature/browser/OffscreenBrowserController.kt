@@ -628,19 +628,26 @@ class OffscreenBrowserController(context: Context) {
 
     /**
      * Suspends the `VirtualDisplay` output surface and pauses WebView timers when the car display
-     * surface detaches (e.g. user switches to Maps on Android Auto), keeping live tabs warm for resume.
+     * surface detaches (e.g. user switches to Maps or opens `CarWebInputScreen` on Android Auto),
+     * keeping live tabs and any pending web input request warm for resume.
      */
     fun suspendOutputSurface() {
-        detachFromSink(destroyWebViews = false)
+        detachFromSink(destroyWebViews = false, clearInputRequest = false)
     }
 
     /**
      * Suspends the `VirtualDisplay` surface on mode switches while preserving live `WebView` +
      * `Presentation` state, or permanently tears them down when [destroyWebViews] is `true`.
      */
-    fun detachFromSink(sink: MirrorInputSurfaceSink? = null, destroyWebViews: Boolean = false) {
+    fun detachFromSink(
+        sink: MirrorInputSurfaceSink? = null,
+        destroyWebViews: Boolean = false,
+        clearInputRequest: Boolean = true
+    ) {
         attachGeneration.incrementAndGet()
-        _uiState.update { it.copy(activeInputRequest = null) }
+        if (clearInputRequest) {
+            _uiState.update { it.copy(activeInputRequest = null) }
+        }
         val (targetPresentation, targetDisplay, sinkToClear) =
             synchronized(lock) {
                 val triple = Triple(presentation, virtualDisplay, sink ?: attachedSink)

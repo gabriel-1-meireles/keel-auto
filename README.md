@@ -91,7 +91,7 @@ Download the latest signed APK from [GitHub Releases](https://github.com/gabriel
 With [Android Platform Tools (`adb`)](https://developer.android.com/tools/releases/platform-tools) and USB Debugging enabled:
 
 ```bash
-adb install -r -i com.android.vending keel-auto-v0.1.2-beta.apk
+adb install -r -i com.android.vending keel-auto-v0.1.2.1.apk
 ```
 
 The `-i com.android.vending` flag sets the installer package metadata required by Android Auto on Android 14+.
