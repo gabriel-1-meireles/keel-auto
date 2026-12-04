@@ -20,6 +20,14 @@
 
 ---
 
+## Why Keel Auto?
+
+I originally used Fermata Auto for IPTV and web browsing in my car, and I appreciate what it pioneered. However, on my car's widescreen head unit, video and web content stayed confined to one half of the Android Auto split-screen instead of filling the full display, the UI/UX felt dated for quick in-car navigation, and I kept running into issues getting reliable phone screen mirroring.
+
+Seeing that navigation apps like Waze render full-screen across the entire head unit sparked a simple engineering question: *could I use the same Jetpack Car App Library (`NavigationTemplate` + `SurfaceCallback`) architecture to build a clean, modern, 100% open-source app that unifies **Screen Mirroring**, a **Built-in Web Browser**, and **Local/Link/IPTV Media Playback** — centered and full-screen, with no Root and no Shizuku?*
+
+Keel Auto is the result.
+
 ## Features
 
 - **Screen Mirroring (No Root / No Shizuku)**

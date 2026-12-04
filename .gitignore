@@ -57,3 +57,7 @@ captures/
 
 # E2E test artifacts
 e2e/artifacts/
+
+# Local promo video studios & renders
+video/
+brag-output*/
