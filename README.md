@@ -15,6 +15,8 @@
   <a href="https://github.com/gabriel-1-meireles/keel-auto/releases"><img src="https://img.shields.io/github/v/release/gabriel-1-meireles/keel-auto?include_prereleases" alt="Latest Release" /></a>
 </p>
 
+https://github.com/user-attachments/assets/9bf294f0-34bb-4602-a49e-7d1a3a9c31fd
+
 > [!WARNING]
 > **Road Safety & Legal Notice:** Keel Auto is intended **strictly for parked use**. Never watch video or interact with mirrored apps while driving. You are solely responsible for obeying local traffic laws. Keel Auto is an independent open-source project and is **not affiliated with, endorsed by, or connected to Google LLC or Android Auto**.
 
@@ -89,7 +91,7 @@ Download the latest signed APK from [GitHub Releases](https://github.com/gabriel
 With [Android Platform Tools (`adb`)](https://developer.android.com/tools/releases/platform-tools) and USB Debugging enabled:
 
 ```bash
-adb install -r -i com.android.vending keel-auto-v0.1.1-beta.apk
+adb install -r -i com.android.vending keel-auto-v0.1.2-beta.apk
 ```
 
 The `-i com.android.vending` flag sets the installer package metadata required by Android Auto on Android 14+.
