@@ -1,5 +1,6 @@
 package com.keel.auto.feature.browser
 
+import android.view.MotionEvent
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,9 +39,88 @@ class BrowserProFeaturesTest {
         assertTrue(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS.contains("window.open"))
         assertTrue(BrowserPageScripts.SAME_TAB_LINK_BRIDGE_JS.contains("'https:'"))
         assertTrue(BrowserCookieBannerCss.CSS_RULES.contains("#onetrust-consent-sdk"))
-        assertTrue(BrowserCookieBannerCss.CSS_RULES.contains("overflow:auto!important"))
+        assertFalse(BrowserCookieBannerCss.CSS_RULES.contains("overflow:auto!important"))
+        assertFalse(BrowserCookieBannerCss.CSS_RULES.contains("position:static!important"))
         assertTrue(BrowserCookieBannerCss.INJECT_JS.contains("__keel_cookie_banner_crusher"))
+        assertTrue(BrowserCookieBannerCss.INJECT_JS.contains("document.querySelector"))
+        assertTrue(BrowserCookieBannerCss.INJECT_JS.contains("__keel_cookie_scroll_unlock"))
+        assertTrue(BrowserCookieBannerCss.INJECT_JS.contains("position==='fixed'"))
         assertTrue(BrowserCookieBannerCss.REMOVE_JS.contains("__keel_cookie_banner_crusher"))
+        assertTrue(BrowserCookieBannerCss.REMOVE_JS.contains("__keel_cookie_scroll_unlock"))
+    }
+
+    @Test
+    fun continuousScrollGestureMachineEmitsUninterruptedMoveStreamWithoutCancel() {
+        val machine = ContinuousScrollGestureMachine()
+        assertFalse(machine.isActive())
+
+        val first =
+            machine.onScrollDelta(
+                anchorX = 240f,
+                anchorY = 400f,
+                deltaX = 0f,
+                deltaY = -45f,
+                viewportWidth = 1280f,
+                viewportHeight = 720f,
+                nowMs = 1000L
+            )
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE), first.map { it.action })
+        assertEquals(240f, first[0].x, 0.01f)
+        assertEquals(400f, first[0].y, 0.01f)
+        assertEquals(355f, first[1].y, 0.01f)
+        assertTrue(machine.isActive())
+
+        val second =
+            machine.onScrollDelta(
+                anchorX = 240f,
+                anchorY = 400f,
+                deltaX = 0f,
+                deltaY = -50f,
+                viewportWidth = 1280f,
+                viewportHeight = 720f,
+                nowMs = 1020L
+            )
+        assertEquals(listOf(MotionEvent.ACTION_MOVE), second.map { it.action })
+        assertEquals(1000L, second.single().downTime)
+        assertEquals(305f, second.single().y, 0.01f)
+        assertTrue(second.none { it.action == MotionEvent.ACTION_CANCEL })
+
+        // Approaching top edge (<= 24px) re-anchors cleanly via ACTION_UP -> ACTION_DOWN -> ACTION_MOVE.
+        val edgeReanchor =
+            machine.onScrollDelta(
+                anchorX = 240f,
+                anchorY = 400f,
+                deltaX = 0f,
+                deltaY = -290f,
+                viewportWidth = 1280f,
+                viewportHeight = 720f,
+                nowMs = 1050L
+            )
+        assertEquals(
+            listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE),
+            edgeReanchor.map { it.action }
+        )
+        assertEquals(1050L, edgeReanchor[1].downTime)
+        assertEquals(110f, edgeReanchor[2].y, 0.01f)
+        assertTrue(edgeReanchor.none { it.action == MotionEvent.ACTION_CANCEL })
+
+        val finished = machine.finishGesture(nowMs = 1200L, cancel = false)
+        assertNotNull(finished)
+        assertEquals(MotionEvent.ACTION_UP, finished!!.action)
+        assertFalse(machine.isActive())
+    }
+
+    @Test
+    fun resolveDensityDpiAdaptsMobileAndDesktopAcrossScreenWidths() {
+        // Mobile mode (isDesktopMode = false) scales DPI up on 16:9 and ultrawide displays.
+        assertEquals(160, OffscreenBrowserController.resolveDensityDpi(width = 800, isDesktopMode = false))
+        assertEquals(240, OffscreenBrowserController.resolveDensityDpi(width = 1280, isDesktopMode = false))
+        assertEquals(320, OffscreenBrowserController.resolveDensityDpi(width = 1816, isDesktopMode = false))
+
+        // Desktop mode (isDesktopMode = true) always restores 160 dpi for full desktop CSS width.
+        assertEquals(160, OffscreenBrowserController.resolveDensityDpi(width = 800, isDesktopMode = true))
+        assertEquals(160, OffscreenBrowserController.resolveDensityDpi(width = 1280, isDesktopMode = true))
+        assertEquals(160, OffscreenBrowserController.resolveDensityDpi(width = 1816, isDesktopMode = true))
     }
 
     @Test

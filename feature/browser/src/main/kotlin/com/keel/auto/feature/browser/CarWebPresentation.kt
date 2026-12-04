@@ -60,6 +60,7 @@ internal data class CarWebPresentationCallbacks(
     val onInputRequested: (BrowserInputRequest) -> Unit = {},
     val onAdBlocked: (tabId: String) -> Unit = {},
     val onStreamDetected: (tabId: String, BrowserDetectedStream) -> Unit = { _, _ -> },
+    val onSubtitleDetected: (tabId: String, BrowserDetectedSubtitle) -> Unit = { _, _ -> },
     val onMediaStateUpdated: (BrowserWebMediaState) -> Unit = {}
 )
 
@@ -422,6 +423,14 @@ internal class CarWebPresentation(
         }
     }
 
+    /** Injects a continuous scroll delta (`ACTION_DOWN` -> `ACTION_MOVE` stream -> idle `ACTION_UP`). */
+    fun dispatchScrollDelta(anchorX: Float, anchorY: Float, deltaX: Float, deltaY: Float) {
+        runOnMain(mainHandler) {
+            cancelPendingInputCheck()
+            touchDispatcher.dispatchScrollDelta(rootView, anchorX, anchorY, deltaX, deltaY)
+        }
+    }
+
     /** Dispatches an inertial fling gesture converted from Android Auto `SurfaceCallback.onFling`. */
     fun dispatchFling(startX: Float, startY: Float, velocityX: Float, velocityY: Float) {
         runOnMain(mainHandler) {
@@ -618,9 +627,14 @@ internal class CarWebPresentation(
         target.webViewClient = buildWebViewClient(tabId)
         target.removeJavascriptInterface(WebStreamSnifferBridge.JS_BRIDGE_NAME)
         target.addJavascriptInterface(
-            StreamSnifferJsReceiver { rawUrl, mimeHint, isMaster ->
-                handleSniffedStream(tabId, rawUrl, mimeHint, isMaster)
-            },
+            StreamSnifferJsReceiver(
+                onDetected = { rawUrl, mimeHint, isMaster ->
+                    handleSniffedStream(tabId, rawUrl, mimeHint, isMaster)
+                },
+                onSubtitleDetected = { rawUrl, mimeHint, language, label, isDefault ->
+                    handleSniffedSubtitle(tabId, rawUrl, mimeHint, language, label, isDefault)
+                }
+            ),
             WebStreamSnifferBridge.JS_BRIDGE_NAME
         )
         applyUserAgentSettings(target.settings, isDesktopMode)
@@ -680,6 +694,10 @@ internal class CarWebPresentation(
     @SuppressLint("SetJavaScriptEnabled")
     private fun createHardenedWebView(): WebView = WebView(MutableContextWrapper(context)).apply {
         setBackgroundColor(VOID_BACKGROUND_COLOR)
+        isVerticalScrollBarEnabled = true
+        isHorizontalScrollBarEnabled = true
+        scrollBarFadeDuration = SCROLLBAR_FADE_DURATION_MS
+        scrollBarDefaultDelayBeforeFade = SCROLLBAR_DELAY_BEFORE_FADE_MS
         settings.apply {
             allowFileAccess = false
             allowContentAccess = false
@@ -795,6 +813,15 @@ internal class CarWebPresentation(
                     skipAdBlockCheck = alreadyCheckedAdBlock
                 )?.let { detected ->
                     callbacks.onStreamDetected(tabId, detected)
+                }
+            } else if (!isMainFrame && BrowserSubtitleDetector.hasCandidateHint(urlString)) {
+                val alreadyCheckedAdBlock =
+                    enabled && (pageHost == null || !BrowserSiteSettingsResolver.isHostAllowlisted(pageHost, allowlist))
+                BrowserSubtitleDetector.detect(
+                    rawUrl = urlString,
+                    skipAdBlockCheck = alreadyCheckedAdBlock
+                )?.let { subtitle ->
+                    callbacks.onSubtitleDetected(tabId, subtitle)
                 }
             }
             return super.shouldInterceptRequest(view, request)
@@ -919,6 +946,29 @@ internal class CarWebPresentation(
         }
     }
 
+    @Suppress("LongParameterList")
+    private fun handleSniffedSubtitle(
+        tabId: String,
+        rawUrl: String?,
+        mimeHint: String?,
+        language: String?,
+        label: String?,
+        isDefault: Boolean
+    ) {
+        runOnMain(mainHandler) {
+            if (tabId != activeTabId || isSpeedDialActive) return@runOnMain
+            BrowserSubtitleDetector.detect(
+                rawUrl = rawUrl,
+                mimeHint = mimeHint,
+                language = language.orEmpty(),
+                label = label.orEmpty(),
+                isDefault = isDefault
+            )?.let { subtitle ->
+                callbacks.onSubtitleDetected(tabId, subtitle)
+            }
+        }
+    }
+
     private fun inspectActiveMedia(view: WebView) {
         view.evaluateJavascript(WebMediaBridge.INSPECT_MEDIA_STATE_JS) { raw ->
             WebMediaBridge.parseMediaStateResult(raw)?.let(callbacks.onMediaStateUpdated)
@@ -1028,6 +1078,8 @@ internal class CarWebPresentation(
         const val FLING_STEP_MS = 14L
         const val MIN_ZOOM_BY = 0.5f
         const val MAX_ZOOM_BY = 2.0f
+        const val SCROLLBAR_FADE_DURATION_MS = 600
+        const val SCROLLBAR_DELAY_BEFORE_FADE_MS = 1200
         val EMPTY_BYTES = ByteArray(0)
     }
 }
@@ -1097,13 +1149,16 @@ private class FullscreenCustomViewHost(private val context: Context) {
 private class TimedSwipeDispatcher(private val mainHandler: Handler) {
     private val swipeLock = Any()
     private val pendingSwipeRunnables = mutableListOf<Runnable>()
+    private val scrollMachine = ContinuousScrollGestureMachine()
+    private var pendingScrollEndRunnable: Runnable? = null
     private var activeSwipeDownTime: Long = 0L
     private var activeSwipeLastX: Float = 0f
     private var activeSwipeLastY: Float = 0f
     private var isSwipeActive: Boolean = false
 
     fun dispatchTap(target: FrameLayout?, x: Float, y: Float) {
-        cancelPendingSwipes(target, dispatchCancel = true)
+        endContinuousScroll(target, cancel = false)
+        cancelTimedSwipes(target, dispatchCancel = true)
         target?.let { container ->
             val downTime = SystemClock.uptimeMillis()
             sendTouch(container, TouchEventSpec(downTime, downTime, MotionEvent.ACTION_DOWN, x, y))
@@ -1114,8 +1169,29 @@ private class TimedSwipeDispatcher(private val mainHandler: Handler) {
         }
     }
 
+    fun dispatchScrollDelta(target: FrameLayout?, anchorX: Float, anchorY: Float, deltaX: Float, deltaY: Float) {
+        cancelTimedSwipes(target, dispatchCancel = true)
+        val container = target ?: return
+        val width = container.width.toFloat().coerceAtLeast(1f)
+        val height = container.height.toFloat().coerceAtLeast(1f)
+        val nowMs = SystemClock.uptimeMillis()
+        val previousEnd: Runnable?
+        val events: List<TouchEventSpec>
+        synchronized(swipeLock) {
+            previousEnd = pendingScrollEndRunnable
+            pendingScrollEndRunnable = null
+            events = scrollMachine.onScrollDelta(anchorX, anchorY, deltaX, deltaY, width, height, nowMs)
+        }
+        previousEnd?.let(mainHandler::removeCallbacks)
+        events.forEach { sendTouch(container, it) }
+        if (events.isNotEmpty()) {
+            scheduleScrollIdleEnd(container)
+        }
+    }
+
     fun dispatchSwipe(target: FrameLayout?, segment: SwipeSegment, stepMs: Long = SWIPE_STEP_MS) {
-        cancelPendingSwipes(target, dispatchCancel = true)
+        endContinuousScroll(target, cancel = false)
+        cancelTimedSwipes(target, dispatchCancel = true)
         val container = target ?: return
         val downTime = SystemClock.uptimeMillis()
         synchronized(swipeLock) {
@@ -1132,6 +1208,34 @@ private class TimedSwipeDispatcher(private val mainHandler: Handler) {
     }
 
     fun cancelPendingSwipes(target: FrameLayout?, dispatchCancel: Boolean) {
+        endContinuousScroll(target, cancel = dispatchCancel)
+        cancelTimedSwipes(target, dispatchCancel)
+    }
+
+    private fun scheduleScrollIdleEnd(target: FrameLayout) {
+        val endRunnable = Runnable { endContinuousScroll(target, cancel = false) }
+        synchronized(swipeLock) {
+            pendingScrollEndRunnable = endRunnable
+        }
+        mainHandler.postDelayed(endRunnable, ContinuousScrollGestureMachine.SCROLL_IDLE_END_MS)
+    }
+
+    private fun endContinuousScroll(target: FrameLayout?, cancel: Boolean) {
+        val endRunnable: Runnable?
+        val endSpec: TouchEventSpec?
+        val nowMs = SystemClock.uptimeMillis()
+        synchronized(swipeLock) {
+            endRunnable = pendingScrollEndRunnable
+            pendingScrollEndRunnable = null
+            endSpec = scrollMachine.finishGesture(nowMs, cancel = cancel)
+        }
+        endRunnable?.let(mainHandler::removeCallbacks)
+        if (endSpec != null && target != null) {
+            sendTouch(target, endSpec)
+        }
+    }
+
+    private fun cancelTimedSwipes(target: FrameLayout?, dispatchCancel: Boolean) {
         val toCancel: List<Runnable>
         val shouldDispatchCancel: Boolean
         val downTime: Long
@@ -1221,7 +1325,90 @@ private class TimedSwipeDispatcher(private val mainHandler: Handler) {
     }
 }
 
-private data class TouchEventSpec(val downTime: Long, val eventTime: Long, val action: Int, val x: Float, val y: Float)
+internal data class TouchEventSpec(val downTime: Long, val eventTime: Long, val action: Int, val x: Float, val y: Float)
+
+/**
+ * Pure JVM-testable continuous touch drag state machine for browser scrolling.
+ * Emits a single `ACTION_DOWN` followed by uninterrupted `ACTION_MOVE` events (re-anchoring cleanly
+ * with `ACTION_UP` -> `ACTION_DOWN` only when approaching viewport edges) so `WebView` preserves
+ * touch slop, nested scroll containers, and scrollbar visibility without `ACTION_CANCEL` churn.
+ */
+internal class ContinuousScrollGestureMachine {
+    private var active: Boolean = false
+    private var downTime: Long = 0L
+    private var currentX: Float = 0f
+    private var currentY: Float = 0f
+
+    fun isActive(): Boolean = active
+
+    @Suppress("LongParameterList")
+    fun onScrollDelta(
+        anchorX: Float,
+        anchorY: Float,
+        deltaX: Float,
+        deltaY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        nowMs: Long
+    ): List<TouchEventSpec> {
+        val valid = anchorX.isFinite() && anchorY.isFinite() && deltaX.isFinite() && deltaY.isFinite()
+        if (!valid || (deltaX == 0f && deltaY == 0f)) return emptyList()
+        val width = viewportWidth.coerceAtLeast(1f)
+        val height = viewportHeight.coerceAtLeast(1f)
+        val safeAnchorX = anchorX.coerceIn(0f, width)
+        val safeAnchorY = anchorY.coerceIn(0f, height)
+        val events = mutableListOf<TouchEventSpec>()
+        if (!active) {
+            startStroke(events, safeAnchorX, safeAnchorY, nowMs)
+        } else if (needsReanchor(currentX + deltaX, currentY + deltaY, deltaX, deltaY, width, height)) {
+            events.add(TouchEventSpec(downTime, nowMs, MotionEvent.ACTION_UP, currentX, currentY))
+            startStroke(events, safeAnchorX, safeAnchorY, nowMs)
+        }
+        currentX = (currentX + deltaX).coerceIn(0f, width)
+        currentY = (currentY + deltaY).coerceIn(0f, height)
+        events.add(TouchEventSpec(downTime, nowMs, MotionEvent.ACTION_MOVE, currentX, currentY))
+        return events
+    }
+
+    fun finishGesture(nowMs: Long, cancel: Boolean = false): TouchEventSpec? {
+        if (!active) return null
+        active = false
+        val action = if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        return TouchEventSpec(downTime, nowMs, action, currentX, currentY)
+    }
+
+    private fun startStroke(events: MutableList<TouchEventSpec>, x: Float, y: Float, nowMs: Long) {
+        active = true
+        downTime = nowMs
+        currentX = x
+        currentY = y
+        events.add(TouchEventSpec(downTime, nowMs, MotionEvent.ACTION_DOWN, x, y))
+    }
+
+    @Suppress("LongParameterList")
+    private fun needsReanchor(
+        nextX: Float,
+        nextY: Float,
+        deltaX: Float,
+        deltaY: Float,
+        width: Float,
+        height: Float
+    ): Boolean {
+        val marginX = minOf(SAFE_DRAG_MARGIN_PX, width * EDGE_MARGIN_RATIO)
+        val marginY = minOf(SAFE_DRAG_MARGIN_PX, height * EDGE_MARGIN_RATIO)
+        val hitLeft = deltaX < 0f && nextX <= marginX
+        val hitRight = deltaX > 0f && nextX >= width - marginX
+        val hitTop = deltaY < 0f && nextY <= marginY
+        val hitBottom = deltaY > 0f && nextY >= height - marginY
+        return hitLeft || hitRight || hitTop || hitBottom
+    }
+
+    internal companion object {
+        const val SAFE_DRAG_MARGIN_PX = 24f
+        const val EDGE_MARGIN_RATIO = 0.15f
+        const val SCROLL_IDLE_END_MS = 140L
+    }
+}
 
 private fun sendTouch(target: FrameLayout, spec: TouchEventSpec) {
     val event = MotionEvent.obtain(spec.downTime, spec.eventTime, spec.action, spec.x, spec.y, 0)
@@ -1298,10 +1485,18 @@ private fun pausePooledWebViews(pool: BrowserWebViewPool) {
     }
 }
 
-private class StreamSnifferJsReceiver(private val onDetected: (String?, String?, Boolean) -> Unit) {
+private class StreamSnifferJsReceiver(
+    private val onDetected: (String?, String?, Boolean) -> Unit,
+    private val onSubtitleDetected: (String?, String?, String?, String?, Boolean) -> Unit
+) {
     @JavascriptInterface
     fun onStreamDetected(url: String?, mimeHint: String?, isMaster: Boolean) {
         onDetected(url, mimeHint, isMaster)
+    }
+
+    @JavascriptInterface
+    fun onSubtitleDetected(url: String?, mimeHint: String?, language: String?, label: String?, isDefault: Boolean) {
+        onSubtitleDetected(url, mimeHint, language, label, isDefault)
     }
 }
 

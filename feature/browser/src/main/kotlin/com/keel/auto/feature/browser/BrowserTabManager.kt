@@ -22,7 +22,8 @@ internal data class BrowserTabRecord(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val errorMessage: String? = null,
-    val detectedStream: BrowserDetectedStream? = null
+    val detectedStream: BrowserDetectedStream? = null,
+    val detectedSubtitles: List<BrowserDetectedSubtitle> = emptyList()
 )
 
 /**

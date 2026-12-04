@@ -355,11 +355,15 @@ class Phase5MultiSourceWiringTest {
             )
 
         assertEquals(
-            BrowserViewport(1816, 696, OffscreenBrowserController.DEFAULT_DPI),
+            BrowserViewport(1816, 696, OffscreenBrowserController.MOBILE_ULTRAWIDE_DPI),
             source.computeBrowserViewport()
         )
+        assertEquals(
+            BrowserViewport(1816, 696, OffscreenBrowserController.DEFAULT_DPI),
+            source.computeBrowserViewport(isDesktopMode = true)
+        )
 
-        // Selecting WEB_BROWSER invokes attachToSink(renderer, 1816, 696, 160), updating renderer source size 1:1.
+        // Selecting WEB_BROWSER invokes attachToSink(renderer, 1816, 696, 320), updating renderer source size 1:1.
         source.selectMode(CarVideoSourceMode.WEB_BROWSER)
         assertEquals(CarVideoSourceMode.WEB_BROWSER, source.activeMode.value)
         assertEquals(1816, renderer.snapshot.value.phoneWidth)
@@ -379,7 +383,7 @@ class Phase5MultiSourceWiringTest {
         // In default FULL_SCREEN mode, transient visibleArea bar toggles do not shrink browser viewport.
         source.updateVisibleArea(left = 0, top = 0, right = 1600, bottom = 640)
         assertEquals(
-            BrowserViewport(1920, 720, OffscreenBrowserController.DEFAULT_DPI),
+            BrowserViewport(1920, 720, OffscreenBrowserController.MOBILE_ULTRAWIDE_DPI),
             source.computeBrowserViewport()
         )
         assertEquals(ViewportRect(0f, 0f, 1920f, 720f), renderer.snapshot.value.visibleRect)
@@ -388,7 +392,7 @@ class Phase5MultiSourceWiringTest {
         assertEquals(CarViewportMode.SAFE_AREA, source.cycleViewportMode())
         source.updateStableArea(left = 0, top = 0, right = 1600, bottom = 640)
         assertEquals(
-            BrowserViewport(1600, 640, OffscreenBrowserController.DEFAULT_DPI),
+            BrowserViewport(1600, 640, OffscreenBrowserController.MOBILE_ULTRAWIDE_DPI),
             source.computeBrowserViewport()
         )
         assertEquals(ViewportRect(0f, 0f, 1600f, 640f), renderer.snapshot.value.visibleRect)
@@ -401,6 +405,57 @@ class Phase5MultiSourceWiringTest {
         source.onTouchScroll(dx = 0f, dy = 40f)
         source.selectMode(CarVideoSourceMode.SCREEN_MIRROR)
         assertEquals(CarVideoSourceMode.SCREEN_MIRROR, source.activeMode.value)
+    }
+
+    @Test
+    fun compositeCarVideoSourceRetainsBrowserAnchorFor8SecondsAndRefreshesOnScrollAndFling() {
+        val visibleRect = ViewportRect(left = 0f, top = 0f, right = 1280f, bottom = 720f)
+        val renderer =
+            createJvmSafeGlMirrorRenderer(
+                surfaceWidth = 1280,
+                surfaceHeight = 720,
+                visibleRect = visibleRect,
+                interactive = true
+            )
+        val browserController = createJvmSafeOffscreenBrowserController()
+        val uptimeMs = AtomicLong(1_000L)
+        val source =
+            createCompositeSource(
+                renderer = renderer,
+                mirrorSessionState = MutableStateFlow(VideoSourceState.Active),
+                browserController = browserController,
+                uptimeMsProvider = { uptimeMs.get() }
+            )
+
+        assertEquals(
+            BrowserViewport(1280, 720, OffscreenBrowserController.MOBILE_TABLET_DPI),
+            source.computeBrowserViewport()
+        )
+        source.selectMode(CarVideoSourceMode.WEB_BROWSER)
+
+        // Tap inside an internal side menu at (220, 310).
+        source.onTouchClick(x = 220f, y = 310f)
+        uptimeMs.set(6_000L)
+        assertEquals(PhonePoint(220f, 310f), source.resolveBrowserScrollAnchor(6_000L, 1280, 720))
+
+        // Scrolling at +5s (11s after initial tap) keeps the anchor alive because active scroll refreshes TTL.
+        uptimeMs.set(11_000L)
+        source.onTouchScroll(dx = 0f, dy = 32f)
+        assertEquals(PhonePoint(220f, 310f), source.resolveBrowserScrollAnchor(11_000L, 1280, 720))
+
+        // Fling at +6s (17s) also uses and refreshes the active menu anchor.
+        uptimeMs.set(17_000L)
+        source.onTouchFling(velocityX = 0f, velocityY = -800f)
+        assertEquals(PhonePoint(220f, 310f), source.resolveBrowserScrollAnchor(17_000L, 1280, 720))
+
+        // After >8s of idle time, anchor expires and falls back to viewport center.
+        assertEquals(PhonePoint(640f, 360f), source.resolveBrowserScrollAnchor(26_000L, 1280, 720))
+
+        // Switching away clears the browser anchor immediately.
+        uptimeMs.set(30_000L)
+        source.onTouchClick(x = 180f, y = 260f)
+        source.selectMode(CarVideoSourceMode.SCREEN_MIRROR)
+        assertEquals(PhonePoint(640f, 360f), source.resolveBrowserScrollAnchor(30_100L, 1280, 720))
     }
 
     @Test

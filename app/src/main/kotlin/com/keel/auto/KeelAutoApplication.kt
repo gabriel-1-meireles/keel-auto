@@ -42,6 +42,8 @@ import com.keel.auto.feature.mediaplayer.MediaPlayerController
 import com.keel.auto.feature.mediaplayer.MediaPlayerControllerProvider
 import com.keel.auto.feature.mediaplayer.MediaPlayerRuntime
 import com.keel.auto.feature.mediaplayer.MediaPlayerUiState
+import com.keel.auto.feature.mediaplayer.MediaSubtitleSource
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -485,7 +487,8 @@ class KeelAutoApplication :
         referer: String = "",
         origin: String = "",
         cookie: String = "",
-        mimeType: String = ""
+        mimeType: String = "",
+        externalSubtitles: List<MediaSubtitleSource> = emptyList()
     ): Boolean {
         if (mediaPlayerController.isValidPlayableUri(uri)) {
             videoSource.selectMode(CarVideoSourceMode.MEDIA_PLAYER)
@@ -497,7 +500,8 @@ class KeelAutoApplication :
             referer = referer,
             origin = origin,
             cookie = cookie,
-            mimeType = mimeType
+            mimeType = mimeType,
+            externalSubtitles = externalSubtitles
         )
     }
 
@@ -510,10 +514,20 @@ class KeelAutoApplication :
         return loaded
     }
 
-    /** Transfers the currently detected browser video stream into `:feature:media-player`. */
+    /** Transfers the currently detected browser video stream (and any discovered subtitles) into `:feature:media-player`. */
     fun openDetectedBrowserStreamInMediaPlayer(): Boolean {
         val stream = browserController.uiState.value.detectedStream ?: return false
         browserController.pauseForStreamHandoff()
+        val subtitles =
+            stream.subtitles.map { sub ->
+                MediaSubtitleSource(
+                    uri = sub.url,
+                    mimeType = sub.mimeType,
+                    language = sub.language,
+                    label = sub.label,
+                    isDefault = sub.isDefault
+                )
+            }
         return playMediaUri(
             uri = stream.url,
             title = stream.pageTitle,
@@ -521,7 +535,8 @@ class KeelAutoApplication :
             referer = stream.referer,
             origin = stream.origin,
             cookie = stream.cookie,
-            mimeType = stream.mimeHint
+            mimeType = stream.mimeHint,
+            externalSubtitles = subtitles
         )
     }
 
@@ -712,8 +727,14 @@ class KeelAutoApplication :
                 appPreferencesStore.saveLastActiveSourceMode(mode)
                 _autoResumeTargetMode.value =
                     AppPreferencesStore.resolveAutoResumeTarget(_autoResumeEnabled.value, mode)
+                if (mode == CarVideoSourceMode.MEDIA_PLAYER) {
+                    ensureMediaOverlayObserversStarted(source)
+                }
             }
             .launchIn(appScope)
+        if (source.activeMode.value == CarVideoSourceMode.MEDIA_PLAYER) {
+            ensureMediaOverlayObserversStarted(source)
+        }
         val selfPkg = safeSelfPackageName()
         combine(
             InputRuntime.foregroundPackage,
@@ -725,6 +746,27 @@ class KeelAutoApplication :
             .distinctUntilChanged()
             .filterNotNull()
             .onEach { pkg -> applyAppProfile(pkg) }
+            .launchIn(appScope)
+    }
+
+    private val mediaOverlayObserversStarted = AtomicBoolean(false)
+
+    private fun ensureMediaOverlayObserversStarted(source: CompositeCarVideoSource) {
+        if (!mediaOverlayObserversStarted.compareAndSet(false, true)) {
+            return
+        }
+        combine(mediaPlayerController.activeSubtitleLines, source.activeMode) { lines, mode ->
+            if (mode == CarVideoSourceMode.MEDIA_PLAYER) lines else emptyList()
+        }
+            .distinctUntilChanged()
+            .onEach { lines -> mirrorRenderer.setSubtitleLines(lines) }
+            .launchIn(appScope)
+        mediaPlayerController.uiState
+            .onEach { state ->
+                if (source.activeMode.value == CarVideoSourceMode.MEDIA_PLAYER) {
+                    mirrorRenderer.updateMediaControlsIfVisible(source.buildMediaControlsOverlayState(state))
+                }
+            }
             .launchIn(appScope)
     }
 

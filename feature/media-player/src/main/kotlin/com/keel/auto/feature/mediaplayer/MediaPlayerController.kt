@@ -68,6 +68,9 @@ class MediaPlayerController(
             resumePersistDispatcher = ::dispatchResumePersistence
         )
 
+    private val _activeSubtitleLines = MutableStateFlow<List<String>>(emptyList())
+    val activeSubtitleLines: StateFlow<List<String>> = _activeSubtitleLines.asStateFlow()
+
     var catalogItems: List<MediaSourceItem>
         get() = catalogCoordinator.catalogItems
         set(value) {
@@ -286,13 +289,16 @@ class MediaPlayerController(
         referer: String = "",
         origin: String = "",
         cookie: String = "",
-        mimeType: String = ""
+        mimeType: String = "",
+        externalSubtitles: List<MediaSubtitleSource> = emptyList()
     ): Boolean {
         val (cleanUri, pipeHeaders) = M3uPlaylistParser.splitPipeHeaders(uri.trim())
         return if (!M3uPlaylistParser.isValidMediaUri(cleanUri)) {
             _uiState.update { it.copy(status = MediaPlayerStatus.ERROR, errorMessage = INVALID_URI_ERROR) }
             false
         } else {
+            val validSubtitles =
+                externalSubtitles.filter { M3uPlaylistParser.isValidMediaUri(it.uri) && it.mimeType.isNotBlank() }
             val item =
                 MediaSourceItem(
                     id = M3uPlaylistParser.stableIdFor(cleanUri),
@@ -302,7 +308,8 @@ class MediaPlayerController(
                     referer = sanitizeHeaderValue(referer).ifBlank { pipeHeaders.referer },
                     origin = sanitizeHeaderValue(origin).ifBlank { pipeHeaders.origin },
                     cookie = StreamHeaderRegistry.sanitizeCookieHeader(cookie),
-                    mimeType = sanitizeHeaderValue(mimeType)
+                    mimeType = sanitizeHeaderValue(mimeType),
+                    externalSubtitles = validSubtitles
                 )
             setQueueAndPlay(listOf(item), startIndex = 0)
         }
@@ -329,6 +336,7 @@ class MediaPlayerController(
         pendingResumePositionMs = startPositionMs
         resetVideoStallTracking(nextItemUri = targetItem.uri)
         latestTracks = null
+        _activeSubtitleLines.value = emptyList()
         if (catalogItems.isEmpty()) {
             catalogItems = validItems
         }
@@ -630,6 +638,7 @@ class MediaPlayerController(
         if (activePlayer != null) {
             dispatchToMain { activePlayer.stop() }
         }
+        _activeSubtitleLines.value = emptyList()
         _uiState.update { it.copy(status = MediaPlayerStatus.IDLE, positionMs = 0L, errorMessage = null) }
     }
 
@@ -727,6 +736,7 @@ class MediaPlayerController(
         if (activePlayer != null) {
             if (trackId.isNullOrBlank()) {
                 dispatchToMain { MediaTrackSelector.applySubtitleSelection(activePlayer, null) }
+                _activeSubtitleLines.value = emptyList()
                 _uiState.update { state ->
                     state.copy(subtitleTracks = MediaTrackSelector.updateSelectedFlags(state.subtitleTracks, null))
                 }
@@ -859,11 +869,40 @@ class MediaPlayerController(
         }
     }
 
+    /** Seeks directly to an absolute [positionMs], clamped within `[0, duration]`. */
+    fun seekTo(positionMs: Long) {
+        val activePlayer = synchronized(lock) { player } ?: return
+        dispatchToMain {
+            val duration = activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+            val target = positionMs.coerceIn(0L, duration)
+            activePlayer.seekTo(target)
+            _uiState.update { it.copy(positionMs = target) }
+        }
+    }
+
+    /** Cycles through available subtitle tracks (`Track 1 -> Track 2 -> Off -> Track 1`), returning the newly selected track or `null` when turned off. */
+    fun cycleSubtitleTrack(): MediaTrackOption? {
+        val tracks = _uiState.value.subtitleTracks
+        if (tracks.isEmpty()) {
+            return null
+        }
+        val currentIdx = tracks.indexOfFirst { it.selected }
+        val nextTrack =
+            when {
+                currentIdx < 0 -> tracks.first()
+                currentIdx + 1 < tracks.size -> tracks[currentIdx + 1]
+                else -> null
+            }
+        selectSubtitleTrack(nextTrack?.id)
+        return nextTrack
+    }
+
     /** Idempotently detaches video output, stops background tasks, releases ExoPlayer, and resets [uiState]. */
     fun release() {
         stopPositionTicker()
         cancelVideoStallWatchdog()
         persistCurrentStateResume(synchronous = true)
+        _activeSubtitleLines.value = emptyList()
         val activePlayer: Player?
         val listener: Player.Listener?
         val sink: MirrorInputSurfaceSink?
@@ -997,7 +1036,8 @@ class MediaPlayerController(
                     }
                 },
                 onTracks = ::handleTracksChanged,
-                onRenderedFirstFrame = ::handleRenderedFirstFrame
+                onRenderedFirstFrame = ::handleRenderedFirstFrame,
+                onCues = { lines -> _activeSubtitleLines.value = lines }
             )
         created.addListener(listener)
         val configuredSpeed = _uiState.value.playbackSpeed

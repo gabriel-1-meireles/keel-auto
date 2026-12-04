@@ -59,10 +59,13 @@ class GlMirrorRenderer(
     private var tapRipple = TapRippleState()
     private var osdOverlay = OsdOverlayState()
     private var menuPillOverlay = MenuPillOverlayState()
+    private var subtitleOverlay = SubtitleOverlayState()
+    private var mediaControlsOverlay = MediaControlsOverlayState()
     private var hostBarsHidden = false
     private var lastBarsHiddenAtNs = 0L
     private var lastMenuPillHitRect: ViewportRect? = null
     private var osdVersion = 0L
+    private var mediaHudVersion = 0L
     private var attachedSurface: Surface? = null
 
     private val _scaleMode = MutableStateFlow(ScaleMode.FIT)
@@ -565,6 +568,136 @@ class GlMirrorRenderer(
         }
     }
 
+    /** Updates active closed-caption subtitle lines drawn on the GL surface; pass empty list to clear. */
+    fun setSubtitleLines(lines: List<String>) {
+        if (released.get()) {
+            return
+        }
+        val normalized = SubtitleGeometry.normalizeLines(lines)
+        val changed =
+            synchronized(stateLock) {
+                val current = safeSubtitleOverlay()
+                if (current.lines == normalized) {
+                    false
+                } else {
+                    subtitleOverlay = SubtitleOverlayState(lines = normalized)
+                    true
+                }
+            }
+        if (changed && isSurfaceAttached()) {
+            ensureGlThreadStarted()
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Shows or refreshes the interactive Media Player HUD overlay with optional auto-hide timeout. */
+    fun showMediaControls(state: MediaControlsOverlayState, autoHideMs: Long = DEFAULT_MEDIA_HUD_DURATION_MS) {
+        if (released.get()) {
+            return
+        }
+        val shouldAutoHide = autoHideMs > 0L && state.isPlaying
+        val version =
+            synchronized(stateLock) {
+                mediaHudVersion += 1L
+                mediaControlsOverlay =
+                    state.copy(
+                        visible = true,
+                        expiresAtNs = if (shouldAutoHide) System.nanoTime() + autoHideMs * NANOS_PER_MS else 0L,
+                        version = mediaHudVersion
+                    )
+                mediaHudVersion
+            }
+        val surfaceAttached = isSurfaceAttached()
+        if (surfaceAttached) {
+            ensureGlThreadStarted()
+        }
+        if (shouldAutoHide) {
+            scheduleMediaHudExpiryOnHandler(version, autoHideMs)
+        } else {
+            safeGlHandler()?.removeCallbacksAndMessages(MEDIA_HUD_EXPIRE_TOKEN)
+        }
+        if (surfaceAttached) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Updates Media Player HUD playback metrics without popping the HUD open when currently hidden. */
+    fun updateMediaControlsIfVisible(state: MediaControlsOverlayState) {
+        if (released.get()) {
+            return
+        }
+        val (updated, scheduleAutoHide) =
+            synchronized(stateLock) {
+                val current = safeMediaControlsOverlay()
+                if (!current.visible) {
+                    false to null
+                } else {
+                    val transitionedToPlaying = !current.isPlaying && state.isPlaying
+                    val nextExpires =
+                        when {
+                            !state.isPlaying -> 0L
+                            transitionedToPlaying -> System.nanoTime() + DEFAULT_MEDIA_HUD_DURATION_MS * NANOS_PER_MS
+                            else -> current.expiresAtNs
+                        }
+                    val nextVersion = if (transitionedToPlaying) ++mediaHudVersion else current.version
+                    mediaControlsOverlay =
+                        state.copy(
+                            visible = true,
+                            expiresAtNs = nextExpires,
+                            version = nextVersion
+                        )
+                    true to if (transitionedToPlaying) nextVersion else null
+                }
+            }
+        if (!updated) {
+            return
+        }
+        if (!state.isPlaying) {
+            safeGlHandler()?.removeCallbacksAndMessages(MEDIA_HUD_EXPIRE_TOKEN)
+        } else if (scheduleAutoHide != null) {
+            scheduleMediaHudExpiryOnHandler(scheduleAutoHide, DEFAULT_MEDIA_HUD_DURATION_MS)
+        }
+        if (isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Immediately hides the interactive Media Player HUD overlay and schedules a redraw if attached. */
+    fun hideMediaControls() {
+        if (released.get()) {
+            return
+        }
+        val wasVisible =
+            synchronized(stateLock) {
+                mediaHudVersion += 1L
+                val current = safeMediaControlsOverlay()
+                mediaControlsOverlay = MediaControlsOverlayState()
+                current.visible
+            }
+        safeGlHandler()?.removeCallbacksAndMessages(MEDIA_HUD_EXPIRE_TOKEN)
+        if (wasVisible && isSurfaceAttached()) {
+            scheduleRender(surfaceGeneration.get())
+        }
+    }
+
+    /** Returns `true` when the interactive Media Player HUD overlay is currently visible. */
+    fun isMediaControlsVisible(nowNs: Long = System.nanoTime()): Boolean = synchronized(stateLock) {
+        val current = safeMediaControlsOverlay()
+        current.visible && (current.expiresAtNs == 0L || nowNs < current.expiresAtNs)
+    }
+
+    /** Hit-tests `([carX], [carY])` against the active Media Player HUD controls inside `drawnRect`. */
+    fun hitTestMediaControls(carX: Float, carY: Float, nowNs: Long = System.nanoTime()): MediaHudHitResult? =
+        synchronized(stateLock) {
+            val current = safeMediaControlsOverlay()
+            val active = current.visible && (current.expiresAtNs == 0L || nowNs < current.expiresAtNs)
+            if (!active) {
+                null
+            } else {
+                MediaHudGeometry.hitTest(_snapshot.value.drawnRect, current, carX, carY)
+            }
+        }
+
     /** Updates active capture dimensions reported to live [telemetry]. */
     override fun updateCaptureDimensions(width: Int, height: Int) {
         if (released.get() || width < 0 || height < 0) {
@@ -798,6 +931,8 @@ class GlMirrorRenderer(
                     visualConfig = safeVisualConfig(),
                     tapRipple = safeTapRipple(),
                     menuPill = safeMenuPillOverlay(),
+                    subtitle = safeSubtitleOverlay(),
+                    mediaControls = safeMediaControlsOverlay(),
                     mediaPlaybackPacingActive = mediaPlaybackPacingActive,
                     browserEcoPacingActive = browserEcoPacingActive
                 )
@@ -880,6 +1015,7 @@ class GlMirrorRenderer(
     ): Boolean {
         val nowNs = precomputedNowNs ?: System.nanoTime()
         val activeOsd = precomputedOsd ?: resolveActiveOsd(config.osd, nowNs)
+        val activeMediaControls = resolveActiveMediaControls(config.mediaControls, nowNs)
         val rippleProgress = resolveActiveRippleProgress(config.tapRipple, nowNs)
         val effectiveQuality = config.visualConfig.effectiveRenderQuality(config.quality)
         val effectiveVisualConfig =
@@ -897,7 +1033,9 @@ class GlMirrorRenderer(
             visualConfig = effectiveVisualConfig,
             tapRipple = config.tapRipple,
             rippleProgress = rippleProgress,
-            menuPillOverlay = config.menuPill
+            menuPillOverlay = config.menuPill,
+            subtitleOverlay = config.subtitle,
+            mediaControlsOverlay = activeMediaControls
         )
         val swapped = eglContext.swapBuffers()
         lastFrameRenderNs = nowNs
@@ -939,6 +1077,22 @@ class GlMirrorRenderer(
             }
         }
         return OsdOverlayState()
+    }
+
+    private fun resolveActiveMediaControls(
+        controls: MediaControlsOverlayState,
+        nowNs: Long
+    ): MediaControlsOverlayState {
+        if (!controls.visible || controls.expiresAtNs == 0L || nowNs < controls.expiresAtNs) {
+            return controls
+        }
+        synchronized(stateLock) {
+            val current = safeMediaControlsOverlay()
+            if (current.visible && current.version == controls.version) {
+                mediaControlsOverlay = MediaControlsOverlayState()
+            }
+        }
+        return MediaControlsOverlayState()
     }
 
     private fun recordFrameTelemetryOnGlThread(swapped: Boolean, nowNs: Long) {
@@ -1048,6 +1202,35 @@ class GlMirrorRenderer(
         }
     }
 
+    private fun scheduleMediaHudExpiryOnHandler(version: Long, durationMs: Long) {
+        val handler = safeGlHandler() ?: return
+        if (!safeGlThreadAlive()) {
+            return
+        }
+        handler.removeCallbacksAndMessages(MEDIA_HUD_EXPIRE_TOKEN)
+        val message =
+            Message.obtain(handler) {
+                val cleared =
+                    synchronized(stateLock) {
+                        val current = safeMediaControlsOverlay()
+                        if (current.visible && current.version == version && current.expiresAtNs > 0L) {
+                            mediaControlsOverlay = MediaControlsOverlayState()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (cleared && isSurfaceAttached()) {
+                    scheduleRender(surfaceGeneration.get())
+                }
+            }.apply {
+                obj = MEDIA_HUD_EXPIRE_TOKEN
+            }
+        if (!handler.sendMessageDelayed(message, durationMs)) {
+            message.recycle()
+        }
+    }
+
     private fun publishTelemetryUpdateLocked(updated: MirrorTelemetry?) {
         if (updated != null) {
             safeTelemetryFlow()?.value = updated
@@ -1096,6 +1279,14 @@ class GlMirrorRenderer(
 
     @Suppress("SENSELESS_COMPARISON")
     private fun safeOsdOverlay(): OsdOverlayState = if (osdOverlay != null) osdOverlay else OsdOverlayState()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeSubtitleOverlay(): SubtitleOverlayState =
+        if (subtitleOverlay != null) subtitleOverlay else SubtitleOverlayState()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun safeMediaControlsOverlay(): MediaControlsOverlayState =
+        if (mediaControlsOverlay != null) mediaControlsOverlay else MediaControlsOverlayState()
 
     @Suppress("SENSELESS_COMPARISON")
     private fun safeVisualConfig(): MirrorVisualConfig =
@@ -1221,6 +1412,8 @@ class GlMirrorRenderer(
         val visualConfig: MirrorVisualConfig,
         val tapRipple: TapRippleState,
         val menuPill: MenuPillOverlayState,
+        val subtitle: SubtitleOverlayState = SubtitleOverlayState(),
+        val mediaControls: MediaControlsOverlayState = MediaControlsOverlayState(),
         val mediaPlaybackPacingActive: Boolean = false,
         val browserEcoPacingActive: Boolean = false
     )
@@ -1238,6 +1431,7 @@ class GlMirrorRenderer(
         private const val DEFAULT_SOURCE_WIDTH = 1080
         private const val DEFAULT_SOURCE_HEIGHT = 2400
         private const val DEFAULT_OSD_DURATION_MS = 1800L
+        internal const val DEFAULT_MEDIA_HUD_DURATION_MS = 4500L
         private const val RIPPLE_FRAME_DELAY_MS = 16L
         private const val MATRIX_SIZE = 16
         private const val SYNC_TIMEOUT_MS = 1000L
@@ -1247,6 +1441,7 @@ class GlMirrorRenderer(
         private const val NANOS_PER_MS = 1_000_000L
         private val RENDER_MESSAGE_TOKEN = Any()
         private val OSD_EXPIRE_TOKEN = Any()
+        private val MEDIA_HUD_EXPIRE_TOKEN = Any()
         private const val VOID_CLEAR_RED = 0.027f
         private const val VOID_CLEAR_GREEN = 0.031f
         private const val VOID_CLEAR_BLUE = 0.039f

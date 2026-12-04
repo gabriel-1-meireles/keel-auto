@@ -155,8 +155,7 @@ class KeelCarSession(private val dependencies: CarBridgeDependencies = NoOpCarBr
         val resolvedDefaultTitle = defaultTitle ?: carContext.getString(R.string.car_app_title)
         val initialMedia = controller.state.value
         syncMediaSessionMetadata(initialMedia, resolvedDefaultTitle)
-        var lastMediaPlaybackActive = CarSessionMediaRouter.isMediaPlaybackActive(initialMedia.status)
-        if (lastMediaPlaybackActive) {
+        if (CarSessionMediaRouter.isMediaPlaybackActive(initialMedia.status)) {
             ensureAudioFocusRequested()
         }
         if (isMediaPlayerManagingAudioFocus(dependencies)) {
@@ -173,8 +172,6 @@ class KeelCarSession(private val dependencies: CarBridgeDependencies = NoOpCarBr
                         val current = controller.state.value
                         syncMediaSessionMetadata(current, resolvedDefaultTitle)
                         val nextPlaybackActive = CarSessionMediaRouter.isMediaPlaybackActive(current.status)
-                        val playbackToggled = nextPlaybackActive != lastMediaPlaybackActive
-                        lastMediaPlaybackActive = nextPlaybackActive
                         if (nextPlaybackActive) {
                             ensureAudioFocusRequested()
                         }
@@ -187,7 +184,7 @@ class KeelCarSession(private val dependencies: CarBridgeDependencies = NoOpCarBr
                             if (toastText != null) {
                                 CarToast.makeText(carContext, toastText, CarToast.LENGTH_LONG).show()
                             }
-                            invalidateRelevantTopScreen(includeMirrorNavigation = playbackToggled)
+                            invalidateRelevantTopScreen(includeMirrorNavigation = false)
                         }
                     }
             }

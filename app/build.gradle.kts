@@ -12,8 +12,8 @@ android {
         applicationId = "com.keel.auto"
         minSdk = 29
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.1-beta"
+        versionCode = 12
+        versionName = "0.1.2-beta"
         resourceConfigurations += setOf("pt", "en")
     }
 

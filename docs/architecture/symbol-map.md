@@ -1,14 +1,14 @@
 # Architectural Symbol Map — `keel-auto`
 
 ## High Blast Radius Nodes (Top 10%, fan-in >= 3)
-- `[⚠️ HIGH BLAST RADIUS]` `feature/media-player/src/test/kotlin/android/net/TestJvmUri.kt` (score `0.0250`, fan-in `12`)
-- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/TransformSnapshot.kt` (score `0.0124`, fan-in `35`)
-- `[⚠️ HIGH BLAST RADIUS]` `e2e/drivers/adb_driver.py` (score `0.0123`, fan-in `3`)
-- `[⚠️ HIGH BLAST RADIUS]` `e2e/tests/context.py` (score `0.0108`, fan-in `6`)
-- `[⚠️ HIGH BLAST RADIUS]` `e2e/drivers/image_assert.py` (score `0.0101`, fan-in `5`)
-- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/MirrorTelemetry.kt` (score `0.0083`, fan-in `34`)
-- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/GlTestPatternRenderer.kt` (score `0.0056`, fan-in `34`)
-- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/CaptureDimensions.kt` (score `0.0055`, fan-in `33`)
+- `[⚠️ HIGH BLAST RADIUS]` `feature/media-player/src/test/kotlin/android/net/TestJvmUri.kt` (score `0.0276`, fan-in `13`)
+- `[⚠️ HIGH BLAST RADIUS]` `feature/media-player/src/test/java/android/text/TextUtils.java` (score `0.0206`, fan-in `4`)
+- `[⚠️ HIGH BLAST RADIUS]` `e2e/drivers/adb_driver.py` (score `0.0119`, fan-in `3`)
+- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/TransformSnapshot.kt` (score `0.0118`, fan-in `36`)
+- `[⚠️ HIGH BLAST RADIUS]` `e2e/tests/context.py` (score `0.0104`, fan-in `6`)
+- `[⚠️ HIGH BLAST RADIUS]` `e2e/drivers/image_assert.py` (score `0.0097`, fan-in `5`)
+- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/MirrorTelemetry.kt` (score `0.0079`, fan-in `35`)
+- `[⚠️ HIGH BLAST RADIUS]` `core/mirroring/src/main/kotlin/com/keel/auto/core/mirroring/GlTestPatternRenderer.kt` (score `0.0052`, fan-in `35`)
 
 ## Registered Surfaces
 - `android` (`frontend` / `synthesized`) -> `.`

@@ -1,0 +1,5 @@
+v0.1.2-beta — Media Player HUD, Subtitles & Browser Touch Polish:
+- OpenGL playback HUD with menu-only bar wake and browser subtitle import
+- Continuous Car Browser scroll gestures and anchored drawer scrolling
+- Improved mobile DPI scaling and scoped cookie unlock in Car Browser
+- Updated README documentation

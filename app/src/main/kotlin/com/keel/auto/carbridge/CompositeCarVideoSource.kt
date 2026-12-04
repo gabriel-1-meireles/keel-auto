@@ -17,6 +17,7 @@ import com.keel.auto.core.input.PhonePoint
 import com.keel.auto.core.input.ScrollAccumulator
 import com.keel.auto.core.input.VirtualCursorController
 import com.keel.auto.core.mirroring.GlMirrorRenderer
+import com.keel.auto.core.mirroring.MediaControlsOverlayState
 import com.keel.auto.core.mirroring.MirrorInputSurfaceSink
 import com.keel.auto.core.mirroring.MirrorRenderQuality
 import com.keel.auto.core.mirroring.MirrorViewportMode
@@ -27,10 +28,10 @@ import com.keel.auto.core.mirroring.TransformSnapshot
 import com.keel.auto.feature.browser.BrowserViewport
 import com.keel.auto.feature.browser.OffscreenBrowserController
 import com.keel.auto.feature.mediaplayer.MediaPlayerController
+import com.keel.auto.feature.mediaplayer.MediaPlayerUiState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -123,6 +124,8 @@ class CompositeCarVideoSource(
 
     @Volatile
     private var lastTapAnchorMs: Long = 0L
+
+    private val browserAnchorTracker = BrowserTouchAnchorTracker()
 
     @Volatile
     private var lastPinchDispatchMs: Long = 0L
@@ -267,6 +270,7 @@ class CompositeCarVideoSource(
 
     override fun detachOutputSurface() {
         scrollAccumulator.reset()
+        browserAnchorTracker.clear()
         renderer.detachSurface()
         when (_activeMode.value) {
             CarVideoSourceMode.SCREEN_MIRROR -> {
@@ -282,6 +286,8 @@ class CompositeCarVideoSource(
             }
             CarVideoSourceMode.MEDIA_PLAYER -> {
                 surfaceDetachedPaused.set(true)
+                renderer.hideMediaControls()
+                renderer.setSubtitleLines(emptyList())
                 mediaPlayerController.detachFromSink()
             }
         }
@@ -356,12 +362,12 @@ class CompositeCarVideoSource(
         when (_activeMode.value) {
             CarVideoSourceMode.SCREEN_MIRROR -> handleMirrorClick(x, y)
             CarVideoSourceMode.WEB_BROWSER -> handleBrowserClick(x, y)
-            CarVideoSourceMode.MEDIA_PLAYER -> mediaPlayerController.togglePlayPause()
+            CarVideoSourceMode.MEDIA_PLAYER -> handleMediaClick(x, y)
         }
     }
 
-    private fun shouldInterceptMenuWakeTap(x: Float, y: Float): Boolean = !cursorController.state.value.enabled &&
-        (renderer.isMenuPillTap(x, y) || renderer.isSafeAreaMarginTap(x, y))
+    private fun shouldInterceptMenuWakeTap(x: Float, y: Float): Boolean =
+        !cursorController.state.value.enabled && renderer.isMenuPillTap(x, y)
 
     override fun onTouchScroll(dx: Float, dy: Float) {
         when (_activeMode.value) {
@@ -390,6 +396,7 @@ class CompositeCarVideoSource(
 
     private fun applyModeTransition(previous: CarVideoSourceMode, next: CarVideoSourceMode) {
         scrollAccumulator.reset()
+        browserAnchorTracker.clear()
         surfaceDetachedPaused.set(false)
         _nextTapLongPressArmed.value = false
         detachModeSource(previous)
@@ -401,6 +408,8 @@ class CompositeCarVideoSource(
         when (mode) {
             CarVideoSourceMode.MEDIA_PLAYER -> {
                 renderer.setMediaPlaybackPacingActive(false)
+                renderer.hideMediaControls()
+                renderer.setSubtitleLines(emptyList())
                 mediaPlayerController.detachFromSink()
             }
             CarVideoSourceMode.WEB_BROWSER -> {
@@ -454,21 +463,27 @@ class CompositeCarVideoSource(
 
     /** Computes the target offscreen browser viewport from the current car visible area. */
     internal fun computeBrowserViewport(
-        ecoMode: Boolean = browserController.uiState.value.isEcoModeEnabled
+        ecoMode: Boolean = browserController.uiState.value.isEcoModeEnabled,
+        isDesktopMode: Boolean = browserController.uiState.value.isDesktopMode
     ): BrowserViewport {
         val visibleRect = renderer.snapshot.value.visibleRect
-        return OffscreenBrowserController.computeTargetViewport(
-            visibleWidth = visibleRect.width().roundToInt(),
-            visibleHeight = visibleRect.height().roundToInt(),
-            ecoMode = ecoMode
-        )
+        val baseViewport =
+            OffscreenBrowserController.computeTargetViewport(
+                visibleWidth = visibleRect.width().roundToInt(),
+                visibleHeight = visibleRect.height().roundToInt(),
+                ecoMode = ecoMode
+            )
+        val densityDpi = OffscreenBrowserController.resolveDensityDpi(baseViewport.width, isDesktopMode)
+        return baseViewport.copy(densityDpi = densityDpi)
     }
 
     private fun syncBrowserViewportIfActive() {
         if (_activeMode.value == CarVideoSourceMode.WEB_BROWSER) {
             val viewport = computeBrowserViewport()
             val changed =
-                viewport.width != browserController.displayWidth || viewport.height != browserController.displayHeight
+                viewport.width != browserController.displayWidth ||
+                    viewport.height != browserController.displayHeight ||
+                    viewport.densityDpi != browserController.displayDensityDpi
             if (changed) {
                 browserController.resizeViewport(viewport.width, viewport.height, viewport.densityDpi)
             }
@@ -599,9 +614,10 @@ class CompositeCarVideoSource(
         val targetW = browserController.displayWidth
         val targetH = browserController.displayHeight
         if (targetW > 0 && targetH > 0) {
+            val anchor = resolveBrowserScrollAnchor(uptimeMsProvider(), targetW, targetH)
             browserController.onTouchFling(
-                startX = targetW / 2f,
-                startY = targetH / 2f,
+                startX = anchor.x,
+                startY = anchor.y,
                 velocityX = velocityX,
                 velocityY = velocityY
             )
@@ -618,7 +634,7 @@ class CompositeCarVideoSource(
             }
         } else {
             val mapped = CoordinateTransformer.carToPhone(x, y, snapshot, targetW, targetH) ?: return
-            scrollAccumulator.recordTapAnchor(mapped, uptimeMsProvider())
+            browserAnchorTracker.record(mapped, uptimeMsProvider())
             browserController.onTouchTap(mapped.x, mapped.y)
         }
     }
@@ -631,36 +647,28 @@ class CompositeCarVideoSource(
         if (cursorController.state.value.enabled) {
             cursorController.moveByCarDelta(dx, dy, snapshot, targetW, targetH)
         } else {
-            val segment =
-                scrollAccumulator.onScroll(
-                    dx = dx,
-                    dy = dy,
-                    nowMs = uptimeMsProvider(),
-                    snapshot = snapshot,
-                    targetPhoneWidth = targetW,
-                    targetPhoneHeight = targetH
-                ) ?: return
-            browserController.onTouchScroll(segment)
+            val anchor = resolveBrowserScrollAnchor(uptimeMsProvider(), targetW, targetH)
+            val (deltaX, deltaY) =
+                CoordinateTransformer.mapDeltaToPhone(-dx, -dy, snapshot, targetW, targetH)
+            browserController.onTouchScrollDelta(anchor.x, anchor.y, deltaX, deltaY)
         }
     }
 
-    private fun handleMediaScroll(dx: Float) {
-        if (!dx.isFinite() || dx == 0f) return
-        val deltaMs = (dx * SEEK_MS_PER_CAR_PX).roundToLong()
-        if (deltaMs != 0L) {
-            val beforeState = mediaPlayerController.uiState.value
-            mediaPlayerController.seekBy(deltaMs)
-            val afterState = mediaPlayerController.uiState.value
-            val duration = afterState.durationMs.takeIf { it > 0L } ?: beforeState.durationMs
-            val targetPos = (beforeState.positionMs + deltaMs).coerceAtLeast(0L).let { pos ->
-                if (duration > 0L) pos.coerceAtMost(duration) else pos
-            }
-            val progress01 = if (duration > 0L) (targetPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else null
-            val deltaSec = deltaMs / MS_PER_SECOND
-            val sign = if (deltaSec >= 0L) "+" else ""
-            renderer.showOsd("Seek: $sign${deltaSec}s", progress01 = progress01)
-        }
+    internal fun resolveBrowserScrollAnchor(nowMs: Long, targetW: Int, targetH: Int): PhonePoint =
+        browserAnchorTracker.resolve(nowMs, targetW, targetH)
+
+    private fun handleMediaClick(x: Float, y: Float) {
+        MediaHudTouchCoordinator.handleClick(renderer, mediaPlayerController, x, y)
     }
+
+    private fun handleMediaScroll(dx: Float) {
+        MediaHudTouchCoordinator.handleScroll(renderer, mediaPlayerController, dx)
+    }
+
+    internal fun buildMediaControlsOverlayState(
+        state: MediaPlayerUiState,
+        positionOverrideMs: Long? = null
+    ): MediaControlsOverlayState = MediaHudTouchCoordinator.buildOverlayState(state, positionOverrideMs)
 
     private fun resolveMirrorTargetDisplaySize(snapshot: TransformSnapshot): Pair<Int, Int> {
         val liveSize = displaySizeProvider()
@@ -677,50 +685,82 @@ class CompositeCarVideoSource(
         return validTarget && validDrawn
     }
 
-    private fun ScaleMode.toCarScaleMode(): CarScaleMode = when (this) {
-        ScaleMode.FIT -> CarScaleMode.FIT
-        ScaleMode.FILL -> CarScaleMode.FILL
-        ScaleMode.CROP -> CarScaleMode.CROP
-    }
-
-    private fun CarScaleMode.toMirrorScaleMode(): ScaleMode = when (this) {
-        CarScaleMode.FIT -> ScaleMode.FIT
-        CarScaleMode.FILL -> ScaleMode.FILL
-        CarScaleMode.CROP -> ScaleMode.CROP
-    }
-
-    private fun MirrorRenderQuality.toCarRenderQuality(): CarRenderQuality = when (this) {
-        MirrorRenderQuality.BALANCED -> CarRenderQuality.BALANCED
-        MirrorRenderQuality.HIGH_SHARPNESS -> CarRenderQuality.HIGH_SHARPNESS
-    }
-
-    private fun CarVideoSourceMode.osdLabel(): String = when (this) {
-        CarVideoSourceMode.SCREEN_MIRROR -> "Espelho"
-        CarVideoSourceMode.MEDIA_PLAYER -> "Media Player"
-        CarVideoSourceMode.WEB_BROWSER -> "Browser"
-    }
-
-    private fun CarRenderQuality.osdLabel(): String = when (this) {
-        CarRenderQuality.BALANCED -> "Equilibrado"
-        CarRenderQuality.HIGH_SHARPNESS -> "Nitidez"
-    }
-
-    private fun MirrorViewportMode.toCarViewportMode(): CarViewportMode = when (this) {
-        MirrorViewportMode.FULL_SCREEN -> CarViewportMode.FULL_SCREEN
-        MirrorViewportMode.SAFE_AREA -> CarViewportMode.SAFE_AREA
-    }
-
-    private fun CarViewportMode.osdLabel(): String = when (this) {
-        CarViewportMode.FULL_SCREEN -> "Ecrã Inteiro"
-        CarViewportMode.SAFE_AREA -> "Área Segura"
-    }
-
     private companion object {
         private const val VIDEO_SOURCE_ID = "phase5-composite-video-source"
-        private const val SEEK_MS_PER_CAR_PX = 100f
-        private const val MS_PER_SECOND = 1000L
         private const val RECENT_ANCHOR_WINDOW_MS = 1500L
         private const val MIN_PINCH_SCALE_DELTA = 0.04f
         private const val MIN_PINCH_INTERVAL_MS = 140L
+    }
+}
+
+private fun ScaleMode.toCarScaleMode(): CarScaleMode = when (this) {
+    ScaleMode.FIT -> CarScaleMode.FIT
+    ScaleMode.FILL -> CarScaleMode.FILL
+    ScaleMode.CROP -> CarScaleMode.CROP
+}
+
+private fun CarScaleMode.toMirrorScaleMode(): ScaleMode = when (this) {
+    CarScaleMode.FIT -> ScaleMode.FIT
+    CarScaleMode.FILL -> ScaleMode.FILL
+    CarScaleMode.CROP -> ScaleMode.CROP
+}
+
+private fun MirrorRenderQuality.toCarRenderQuality(): CarRenderQuality = when (this) {
+    MirrorRenderQuality.BALANCED -> CarRenderQuality.BALANCED
+    MirrorRenderQuality.HIGH_SHARPNESS -> CarRenderQuality.HIGH_SHARPNESS
+}
+
+private fun CarVideoSourceMode.osdLabel(): String = when (this) {
+    CarVideoSourceMode.SCREEN_MIRROR -> "Espelho"
+    CarVideoSourceMode.MEDIA_PLAYER -> "Media Player"
+    CarVideoSourceMode.WEB_BROWSER -> "Browser"
+}
+
+private fun CarRenderQuality.osdLabel(): String = when (this) {
+    CarRenderQuality.BALANCED -> "Equilibrado"
+    CarRenderQuality.HIGH_SHARPNESS -> "Nitidez"
+}
+
+private fun MirrorViewportMode.toCarViewportMode(): CarViewportMode = when (this) {
+    MirrorViewportMode.FULL_SCREEN -> CarViewportMode.FULL_SCREEN
+    MirrorViewportMode.SAFE_AREA -> CarViewportMode.SAFE_AREA
+}
+
+private fun CarViewportMode.osdLabel(): String = when (this) {
+    CarViewportMode.FULL_SCREEN -> "Ecrã Inteiro"
+    CarViewportMode.SAFE_AREA -> "Área Segura"
+}
+
+private class BrowserTouchAnchorTracker {
+    @Volatile
+    private var lastAnchor: PhonePoint? = null
+
+    @Volatile
+    private var lastAnchorMs: Long = 0L
+
+    fun record(point: PhonePoint, nowMs: Long) {
+        lastAnchor = point
+        lastAnchorMs = nowMs
+    }
+
+    fun clear() {
+        lastAnchor = null
+        lastAnchorMs = 0L
+    }
+
+    fun resolve(nowMs: Long, targetW: Int, targetH: Int): PhonePoint {
+        val recent = lastAnchor?.takeIf { nowMs - lastAnchorMs <= BROWSER_ANCHOR_TTL_MS }
+        if (recent != null) {
+            lastAnchorMs = nowMs
+            return PhonePoint(
+                x = recent.x.coerceIn(0f, (targetW - 1).coerceAtLeast(0).toFloat()),
+                y = recent.y.coerceIn(0f, (targetH - 1).coerceAtLeast(0).toFloat())
+            )
+        }
+        return PhonePoint(targetW / 2f, targetH / 2f)
+    }
+
+    private companion object {
+        private const val BROWSER_ANCHOR_TTL_MS = 8_000L
     }
 }

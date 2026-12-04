@@ -31,7 +31,7 @@ data class BrowserViewport(
  * (`OWN_CONTENT_ONLY | PRESENTATION`) bound to a [MirrorInputSurfaceSink] without `MediaProjection`
  * or `AccessibilityService`.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 class OffscreenBrowserController(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
     private val displayManager: DisplayManager? = appContext.getSystemService(DisplayManager::class.java)
@@ -111,7 +111,9 @@ class OffscreenBrowserController(context: Context) {
         get() = _displayHeight
 
     @Volatile
-    private var displayDensityDpi: Int = DEFAULT_DPI
+    private var _displayDensityDpi: Int = DEFAULT_DPI
+    val displayDensityDpi: Int
+        get() = _displayDensityDpi
 
     private var attachedSink: MirrorInputSurfaceSink? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -180,7 +182,7 @@ class OffscreenBrowserController(context: Context) {
         val (display, existingPresentation, sizeChanged) =
             synchronized(lock) {
                 val changed =
-                    viewport != BrowserViewport(_displayWidth, _displayHeight, displayDensityDpi)
+                    viewport != BrowserViewport(_displayWidth, _displayHeight, _displayDensityDpi)
                 Triple(virtualDisplay, presentation, changed)
             }
         val rebound = display != null && tryRebindDisplaySurface(display, inputSurface, viewport, sizeChanged)
@@ -211,7 +213,7 @@ class OffscreenBrowserController(context: Context) {
             virtualDisplay = display
             _displayWidth = viewport.width
             _displayHeight = viewport.height
-            displayDensityDpi = viewport.densityDpi
+            _displayDensityDpi = viewport.densityDpi
         }
     }
 
@@ -233,7 +235,8 @@ class OffscreenBrowserController(context: Context) {
                             isLoading = true,
                             loadProgress = 10,
                             errorMessage = null,
-                            detectedStream = null
+                            detectedStream = null,
+                            detectedSubtitles = emptyList()
                         )
                     }
                 updated.id to manager.summaries()
@@ -256,7 +259,8 @@ class OffscreenBrowserController(context: Context) {
                         isLoading = false,
                         loadProgress = 100,
                         errorMessage = null,
-                        detectedStream = null
+                        detectedStream = null,
+                        detectedSubtitles = emptyList()
                     )
                 }.also { applyTabRecordToUiState(_uiState, manager, it) }
             }
@@ -388,13 +392,24 @@ class OffscreenBrowserController(context: Context) {
     /** Switches desktop vs mobile user-agent mode, persists it, and reloads the active page. */
     fun setDesktopMode(enabled: Boolean) {
         prefsCoord().setDesktopMode(enabled)
+        syncDensityForDesktopMode(enabled)
         synchronized(lock) { presentation }?.setDesktopMode(enabled)
     }
 
     /** Toggles desktop vs mobile user-agent mode, persists it, and reloads the active page. */
     fun toggleDesktopMode() {
         val next = prefsCoord().toggleDesktopMode()
+        syncDensityForDesktopMode(next)
         synchronized(lock) { presentation }?.setDesktopMode(next)
+    }
+
+    private fun syncDensityForDesktopMode(isDesktopMode: Boolean) {
+        val width = _displayWidth
+        val height = _displayHeight
+        val targetDpi = resolveDensityDpi(width, isDesktopMode)
+        if (_displayDensityDpi != targetDpi) {
+            resizeViewport(width, height, targetDpi)
+        }
     }
 
     /** Enables or disables lightweight ad/tracker blocking and persists the setting. */
@@ -555,6 +570,11 @@ class OffscreenBrowserController(context: Context) {
         synchronized(lock) { presentation }?.dispatchSwipe(segment)
     }
 
+    /** Dispatches a continuous scroll delta directly to the offscreen [CarWebPresentation]. */
+    fun onTouchScrollDelta(anchorX: Float, anchorY: Float, deltaX: Float, deltaY: Float) {
+        synchronized(lock) { presentation }?.dispatchScrollDelta(anchorX, anchorY, deltaX, deltaY)
+    }
+
     /** Dispatches an inertial fling gesture directly to the offscreen [CarWebPresentation]. */
     fun onTouchFling(startX: Float, startY: Float, velocityX: Float, velocityY: Float) {
         synchronized(lock) { presentation }?.dispatchFling(startX, startY, velocityX, velocityY)
@@ -588,11 +608,11 @@ class OffscreenBrowserController(context: Context) {
         if (!released.get() && validDimensions) {
             synchronized(lock) {
                 val display = virtualDisplay
-                val changed = _displayWidth != width || _displayHeight != height
+                val changed = _displayWidth != width || _displayHeight != height || _displayDensityDpi != densityDpi
                 if (!released.get() && display != null && changed) {
                     _displayWidth = width
                     _displayHeight = height
-                    displayDensityDpi = densityDpi
+                    _displayDensityDpi = densityDpi
                     targetDisplay = display
                     targetSink = attachedSink
                     targetPresentation = presentation
@@ -683,6 +703,11 @@ class OffscreenBrowserController(context: Context) {
         onStreamDetected = { tabId, stream ->
             if (!released.get() && presentationGeneration.get() == presGen) {
                 applyDetectedStreamUpdate(tabSyncLock(), ::tabs, _uiState, tabId, stream)
+            }
+        },
+        onSubtitleDetected = { tabId, subtitle ->
+            if (!released.get() && presentationGeneration.get() == presGen) {
+                applyDetectedSubtitleUpdate(tabSyncLock(), ::tabs, _uiState, tabId, subtitle)
             }
         },
         onMediaStateUpdated = { mediaState ->
@@ -778,6 +803,10 @@ class OffscreenBrowserController(context: Context) {
         const val DEFAULT_WIDTH = 1280
         const val DEFAULT_HEIGHT = 720
         const val DEFAULT_DPI = 160
+        const val MOBILE_TABLET_DPI = 240
+        const val MOBILE_ULTRAWIDE_DPI = 320
+        const val MOBILE_TABLET_WIDTH_THRESHOLD = 1000
+        const val MOBILE_ULTRAWIDE_WIDTH_THRESHOLD = 1500
         const val MIN_VIEWPORT_WIDTH = 640
         const val MAX_VIEWPORT_WIDTH = 1920
         const val ECO_MAX_VIEWPORT_WIDTH = 1280
@@ -787,6 +816,18 @@ class OffscreenBrowserController(context: Context) {
 
         private const val DUCK_VOLUME = 0.25f
         private const val FULL_VOLUME = 1.0f
+
+        /**
+         * Resolves the VirtualDisplay density DPI for the active viewport width and Desktop Mode.
+         * Keeps CSS viewport width below the 1024px desktop breakpoint on 16:9/ultrawide car screens
+         * when Desktop Mode is off, and restores 160 dpi when Desktop Mode is explicitly enabled.
+         */
+        fun resolveDensityDpi(width: Int, isDesktopMode: Boolean): Int = when {
+            isDesktopMode -> DEFAULT_DPI
+            width >= MOBILE_ULTRAWIDE_WIDTH_THRESHOLD -> MOBILE_ULTRAWIDE_DPI
+            width >= MOBILE_TABLET_WIDTH_THRESHOLD -> MOBILE_TABLET_DPI
+            else -> DEFAULT_DPI
+        }
 
         fun computeTargetViewport(
             visibleWidth: Int,
@@ -900,17 +941,51 @@ private fun applyDetectedStreamUpdate(
     }
     synchronized(tabLock) {
         val manager = tabManagerProvider()
-        var replaced = false
+        var mergedStream: BrowserDetectedStream? = null
         manager.updateTab(tabId) { current ->
             if (BrowserStreamDetector.shouldReplace(current.detectedStream, stream)) {
-                replaced = true
-                current.copy(detectedStream = stream)
+                val combinedSubs =
+                    stream.subtitles.fold(current.detectedSubtitles) { acc, sub ->
+                        BrowserSubtitleDetector.merge(acc, sub)
+                    }
+                val enriched = stream.copy(subtitles = combinedSubs)
+                mergedStream = enriched
+                current.copy(detectedStream = enriched, detectedSubtitles = combinedSubs)
             } else {
                 current
             }
         }
-        if (replaced && manager.activeTabId() == tabId) {
-            uiState.update { it.copy(detectedStream = stream) }
+        val finalStream = mergedStream
+        if (finalStream != null && manager.activeTabId() == tabId) {
+            uiState.update { it.copy(detectedStream = finalStream) }
+        }
+    }
+}
+
+private fun applyDetectedSubtitleUpdate(
+    tabLock: Any,
+    tabManagerProvider: () -> BrowserTabManager,
+    uiState: MutableStateFlow<BrowserUiState>,
+    tabId: String,
+    subtitle: BrowserDetectedSubtitle
+) {
+    synchronized(tabLock) {
+        val manager = tabManagerProvider()
+        var updatedStream: BrowserDetectedStream? = null
+        var changed = false
+        manager.updateTab(tabId) { current ->
+            val merged = BrowserSubtitleDetector.merge(current.detectedSubtitles, subtitle)
+            if (merged == current.detectedSubtitles) {
+                current
+            } else {
+                changed = true
+                val nextStream = current.detectedStream?.copy(subtitles = merged)
+                updatedStream = nextStream
+                current.copy(detectedSubtitles = merged, detectedStream = nextStream)
+            }
+        }
+        if (changed && updatedStream != null && manager.activeTabId() == tabId) {
+            uiState.update { it.copy(detectedStream = updatedStream) }
         }
     }
 }
@@ -934,7 +1009,8 @@ private fun applyTabSnapshotUpdate(
                 canGoBack = snapshot.canGoBack,
                 canGoForward = snapshot.canGoForward,
                 errorMessage = snapshot.error,
-                detectedStream = if (streamReset) null else tab.detectedStream
+                detectedStream = if (streamReset) null else tab.detectedStream,
+                detectedSubtitles = if (streamReset) emptyList() else tab.detectedSubtitles
             )
         }
     return Triple(updated, snapshot.tabId == manager.activeTabId(), manager.summaries())

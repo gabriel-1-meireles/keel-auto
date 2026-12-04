@@ -251,7 +251,7 @@ class Phase6PlusWiringTest {
         source.selectMode(CarVideoSourceMode.MEDIA_PLAYER)
         assertEquals("Modo: Media Player", readOsdText(renderer))
         source.onTouchScroll(dx = 100f, dy = 0f)
-        assertTrue(readOsdText(renderer).startsWith("Seek:"))
+        assertTrue(renderer.isMediaControlsVisible())
     }
 
     @Test

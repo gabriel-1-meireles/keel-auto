@@ -115,17 +115,17 @@ class Phase8MirrorProWiringTest {
         assertEquals(1, wakeCount)
         assertEquals(1, harness.taps.size)
 
-        // Switch to SAFE_AREA and ScaleMode.FILL: outer bar margin taps still wake menu without clicking phone.
+        // Switch to SAFE_AREA and ScaleMode.FILL: outer bar margin taps do NOT wake menu (only Menu pill wakes it).
         assertEquals(CarViewportMode.SAFE_AREA, harness.source.cycleViewportMode())
         harness.source.setScaleMode(com.keel.auto.core.carbridge.CarScaleMode.FILL)
         harness.source.onTouchClick(640f, 40f)
-        assertEquals(2, wakeCount)
-        assertEquals(1, harness.taps.size)
+        assertEquals(1, wakeCount)
+        assertEquals(2, harness.taps.size)
 
         // Tapping inside safeArea delivers click to phone normally.
         harness.source.onTouchClick(600f, 400f)
-        assertEquals(2, wakeCount)
-        assertEquals(2, harness.taps.size)
+        assertEquals(1, wakeCount)
+        assertEquals(3, harness.taps.size)
     }
 
     private fun createSourceHarness(

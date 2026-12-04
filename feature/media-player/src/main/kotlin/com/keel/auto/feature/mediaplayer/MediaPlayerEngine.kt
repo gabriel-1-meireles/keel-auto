@@ -1,6 +1,7 @@
 package com.keel.auto.feature.mediaplayer
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -12,6 +13,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -213,6 +215,10 @@ internal object MediaPlayerEngine {
         val resolvedMime =
             item.mimeType.takeIf { it.isNotBlank() && it != "video/*" } ?: IptvPlaybackSupport.inferMimeType(item.uri)
         resolvedMime?.let(builder::setMimeType)
+        val subtitleConfigs = buildSubtitleConfigurations(item.externalSubtitles)
+        if (subtitleConfigs.isNotEmpty()) {
+            builder.setSubtitleConfigurations(subtitleConfigs)
+        }
         return builder.build()
     }
 
@@ -245,12 +251,14 @@ internal object MediaPlayerEngine {
             else -> MediaPlayerStatus.IDLE
         }
 
+    @Suppress("LongParameterList")
     fun createPlayerListener(
         onStateSync: (Player) -> Unit,
         onError: (PlaybackException) -> Unit,
         onVideoSize: (VideoSize) -> Unit,
         onTracks: (Tracks) -> Unit = {},
-        onRenderedFirstFrame: () -> Unit = {}
+        onRenderedFirstFrame: () -> Unit = {},
+        onCues: (List<String>) -> Unit = {}
     ): Player.Listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (player.playerError == null) onStateSync(player)
@@ -270,6 +278,11 @@ internal object MediaPlayerEngine {
 
         override fun onRenderedFirstFrame() {
             onRenderedFirstFrame()
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            val lines = cueGroup.cues.mapNotNull { cue -> cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            onCues(lines)
         }
     }
 
@@ -325,6 +338,20 @@ internal fun buildConfiguredExoPlayer(
         .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
         .build()
 }
+
+private fun buildSubtitleConfigurations(sources: List<MediaSubtitleSource>): List<MediaItem.SubtitleConfiguration> =
+    sources
+        .filter { M3uPlaylistParser.isValidMediaUri(it.uri) && it.mimeType.isNotBlank() }
+        .mapIndexed { index, sub ->
+            val subBuilder =
+                MediaItem.SubtitleConfiguration
+                    .Builder(Uri.parse(sub.uri))
+                    .setMimeType(sub.mimeType)
+                    .setSelectionFlags(if (sub.isDefault || index == 0) C.SELECTION_FLAG_DEFAULT else 0)
+            sub.language.takeIf { it.isNotBlank() }?.let(subBuilder::setLanguage)
+            sub.label.takeIf { it.isNotBlank() }?.let(subBuilder::setLabel)
+            subBuilder.build()
+        }
 
 @Suppress("TooGenericExceptionCaught")
 private fun applyMediaItemsAndPlay(

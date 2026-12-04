@@ -180,7 +180,8 @@ object CoordinateTransformer {
         )
     }
 
-    private fun mapDeltaToPhone(
+    /** Converts a car-space displacement vector `(dx, dy)` into target phone/viewport pixel deltas. */
+    fun mapDeltaToPhone(
         dx: Float,
         dy: Float,
         snapshot: TransformSnapshot,
@@ -189,6 +190,9 @@ object CoordinateTransformer {
     ): Pair<Float, Float> {
         val drawnWidth = snapshot.drawnRect.width()
         val drawnHeight = snapshot.drawnRect.height()
+        if (!hasValidBounds(targetPhoneWidth, targetPhoneHeight, drawnWidth, drawnHeight)) {
+            return 0f to 0f
+        }
         val du = dx / drawnWidth
         val dv = dy / drawnHeight
         val (unrotatedDu, unrotatedDv) = inverseRotateVector(du, dv, snapshot.rotationDegrees)

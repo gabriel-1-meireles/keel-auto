@@ -35,9 +35,10 @@ internal object OsdGeometry {
     private const val BOTTOM_MARGIN_RATIO = 0.05f
     private const val MIN_MARGIN_PX = 12f
     private const val MAX_MARGIN_PX = 36f
+    private const val HUD_CLEARANCE_GAP_PX = 12f
     private const val HALF = 0.5f
 
-    fun computeBannerRect(drawnRect: ViewportRect, hasProgress: Boolean): ViewportRect {
+    fun computeBannerRect(drawnRect: ViewportRect, hasProgress: Boolean, hudVisible: Boolean = false): ViewportRect {
         val drawnW = drawnRect.width()
         val drawnH = drawnRect.height()
         if (drawnW <= 0f || drawnH <= 0f) {
@@ -52,10 +53,16 @@ internal object OsdGeometry {
                 .coerceIn(MIN_MARGIN_PX, MAX_MARGIN_PX)
                 .coerceAtMost(availableMargin)
         val left = drawnRect.left + (drawnW - pillW) * HALF
-        val bottom = drawnRect.bottom - marginBottom
+        val bottom =
+            if (hudVisible) {
+                val hudTop = MediaHudGeometry.computePanelRect(drawnRect).top
+                (hudTop - HUD_CLEARANCE_GAP_PX).coerceIn(drawnRect.top + pillH, drawnRect.bottom)
+            } else {
+                drawnRect.bottom - marginBottom
+            }
         return ViewportRect(
             left = left,
-            top = bottom - pillH,
+            top = (bottom - pillH).coerceAtLeast(drawnRect.top),
             right = left + pillW,
             bottom = bottom
         )
@@ -124,13 +131,13 @@ internal class OsdOverlayGlProgram {
             .asFloatBuffer()
 
     /** Draws the OSD pill banner inside [snapshot].drawnRect when [osd].visible is true. */
-    fun draw(snapshot: TransformSnapshot, osd: OsdOverlayState) {
+    fun draw(snapshot: TransformSnapshot, osd: OsdOverlayState, hudVisible: Boolean = false) {
         val surfaceW = snapshot.carSurfaceWidth
         val surfaceH = snapshot.carSurfaceHeight
         if (!osd.visible || surfaceW <= 0 || surfaceH <= 0) {
             return
         }
-        val bannerRect = OsdGeometry.computeBannerRect(snapshot.drawnRect, osd.progress01 != null)
+        val bannerRect = OsdGeometry.computeBannerRect(snapshot.drawnRect, osd.progress01 != null, hudVisible)
         val texW = bannerRect.width().roundToInt()
         val texH = bannerRect.height().roundToInt()
         if (texW <= 1 || texH <= 1 || !ensureInitialized()) {

@@ -52,6 +52,8 @@ internal class OesMirrorGlProgram {
     private val tapRippleProgram = TapRippleGlProgram()
     private val osdProgram = OsdOverlayGlProgram()
     private val menuPillProgram = MenuPillOverlayGlProgram()
+    private val subtitleProgram = SubtitleOverlayGlProgram()
+    private val mediaControlsProgram = MediaControlsOverlayGlProgram()
 
     private val vertexBuffer: FloatBuffer =
         ByteBuffer
@@ -82,7 +84,9 @@ internal class OesMirrorGlProgram {
         visualConfig: MirrorVisualConfig = MirrorVisualConfig(),
         tapRipple: TapRippleState = TapRippleState(),
         rippleProgress: Float? = null,
-        menuPillOverlay: MenuPillOverlayState = MenuPillOverlayState()
+        menuPillOverlay: MenuPillOverlayState = MenuPillOverlayState(),
+        subtitleOverlay: SubtitleOverlayState = SubtitleOverlayState(),
+        mediaControlsOverlay: MediaControlsOverlayState = MediaControlsOverlayState()
     ) {
         val width = snapshot.carSurfaceWidth
         val height = snapshot.carSurfaceHeight
@@ -103,7 +107,15 @@ internal class OesMirrorGlProgram {
             }
             if (applyVisibleScissor(snapshot)) {
                 drawMirrorContent(handles, snapshot, texMatrix, visualConfig, fullCoverage)
-                drawOverlays(snapshot, cursorOverlay, tapRipple, rippleProgress, osdOverlay)
+                drawOverlays(
+                    snapshot = snapshot,
+                    cursorOverlay = cursorOverlay,
+                    tapRipple = tapRipple,
+                    rippleProgress = rippleProgress,
+                    osdOverlay = osdOverlay,
+                    subtitleOverlay = subtitleOverlay,
+                    mediaControlsOverlay = mediaControlsOverlay
+                )
                 GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
             }
             if (menuPillOverlay.visible) {
@@ -128,6 +140,8 @@ internal class OesMirrorGlProgram {
         tapRippleProgram.release()
         osdProgram.release()
         menuPillProgram.release()
+        subtitleProgram.release()
+        mediaControlsProgram.release()
     }
 
     private fun resolveDrawHandles(texMatrix: FloatArray, quality: MirrorRenderQuality): ShaderHandles? =
@@ -198,12 +212,15 @@ internal class OesMirrorGlProgram {
         applyVisibleScissor(snapshot)
     }
 
+    @Suppress("LongParameterList")
     private fun drawOverlays(
         snapshot: TransformSnapshot,
         cursorOverlay: CursorOverlayState,
         tapRipple: TapRippleState,
         rippleProgress: Float?,
-        osdOverlay: OsdOverlayState
+        osdOverlay: OsdOverlayState,
+        subtitleOverlay: SubtitleOverlayState,
+        mediaControlsOverlay: MediaControlsOverlayState
     ) {
         if (cursorOverlay.enabled) {
             cursorProgram.draw(snapshot, cursorOverlay)
@@ -211,8 +228,14 @@ internal class OesMirrorGlProgram {
         if (rippleProgress != null) {
             tapRippleProgram.draw(snapshot, tapRipple, rippleProgress)
         }
+        if (subtitleOverlay.visible) {
+            subtitleProgram.draw(snapshot, subtitleOverlay, hudVisible = mediaControlsOverlay.visible)
+        }
+        if (mediaControlsOverlay.visible) {
+            mediaControlsProgram.draw(snapshot, mediaControlsOverlay)
+        }
         if (osdOverlay.visible) {
-            osdProgram.draw(snapshot, osdOverlay)
+            osdProgram.draw(snapshot, osdOverlay, hudVisible = mediaControlsOverlay.visible)
         }
     }
 

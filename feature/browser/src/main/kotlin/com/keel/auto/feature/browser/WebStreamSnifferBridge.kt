@@ -19,7 +19,7 @@ internal object WebStreamSnifferBridge {
         (function() {
           if (window.__keelStreamSnifferInstalled) return;
           window.__keelStreamSnifferInstalled = true;
-          var IGNORED_RE = /\.(js|mjs|css|svg|woff2?|ttf|otf|ts|m4s|vtt|srt|map)(\?|$)/i;
+          var IGNORED_RE = /\.(js|mjs|css|svg|woff2?|ttf|otf|ts|m4s|map)(\?|$)/i;
           var MAX_INSPECT_BYTES = 524288;
           function resolveAbs(u) {
             try { return new URL(String(u || ''), window.location.href).href; } catch (_) { return ''; }
@@ -32,6 +32,14 @@ internal object WebStreamSnifferBridge {
               }
             } catch (_) {}
           }
+          function reportSubtitle(url, mime, lang, label, isDefault) {
+            try {
+              var b = window.$JS_BRIDGE_NAME;
+              if (b && typeof b.onSubtitleDetected === 'function' && /^https?:\/\//i.test(url)) {
+                b.onSubtitleDetected(url, mime || '', lang || '', label || '', Boolean(isDefault));
+              }
+            } catch (_) {}
+          }
           function inspectText(url, text) {
             if (!text || text.length < 4) return;
             var head = text.slice(0, 4096).trimStart();
@@ -40,6 +48,10 @@ internal object WebStreamSnifferBridge {
               report(url, 'application/x-mpegURL', isMaster);
             } else if (head.indexOf('<MPD') === 0 || (head.indexOf('<?xml') === 0 && head.indexOf('<MPD') !== -1)) {
               report(url, 'application/dash+xml', true);
+            } else if (head.indexOf('WEBVTT') === 0) {
+              reportSubtitle(url, 'text/vtt', '', '', false);
+            } else if (/^\d+\r?\n\d{2}:\d{2}:\d{2},\d{3}\s+-->/.test(head)) {
+              reportSubtitle(url, 'application/x-subrip', '', '', false);
             }
           }
           function maybeCheckContentType(url, ct) {
@@ -50,6 +62,14 @@ internal object WebStreamSnifferBridge {
             }
             if (low.indexOf('dash+xml') !== -1) {
               report(url, 'application/dash+xml', true);
+              return true;
+            }
+            if (low.indexOf('text/vtt') !== -1) {
+              reportSubtitle(url, 'text/vtt', '', '', false);
+              return true;
+            }
+            if (low.indexOf('subrip') !== -1 || low.indexOf('text/srt') !== -1) {
+              reportSubtitle(url, 'application/x-subrip', '', '', false);
               return true;
             }
             return false;
@@ -150,9 +170,26 @@ internal object WebStreamSnifferBridge {
               return origSend.apply(this, arguments);
             };
           }
+          function collectTracks(videoEl) {
+            try {
+              var tracks = videoEl.querySelectorAll('track');
+              for (var t = 0; t < tracks.length; t++) {
+                var tr = tracks[t];
+                var kind = String(tr.kind || '').toLowerCase();
+                if (kind && kind !== 'subtitles' && kind !== 'captions') continue;
+                var src = resolveAbs(tr.src || tr.getAttribute('src'));
+                if (src && /^https?:\/\//i.test(src)) {
+                  var low = src.toLowerCase();
+                  var mime = low.indexOf('.srt') !== -1 ? 'application/x-subrip' : 'text/vtt';
+                  reportSubtitle(src, mime, tr.srclang || '', tr.label || '', Boolean(tr.default));
+                }
+              }
+            } catch (_) {}
+          }
           function checkVideoEl(el) {
             try {
               if (!el || el.tagName !== 'VIDEO') return;
+              collectTracks(el);
               var src = resolveAbs(el.currentSrc || el.src);
               if (!src || !/^https?:\/\//i.test(src) || IGNORED_RE.test(src)) return;
               if (el.readyState >= 1 || (isFinite(el.duration) && el.duration > 0)) {

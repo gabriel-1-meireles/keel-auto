@@ -4,6 +4,15 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
 
+/** External subtitle track discovered from `<track>` elements or `.vtt`/`.srt` requests in the browser. */
+data class BrowserDetectedSubtitle(
+    val url: String,
+    val mimeType: String,
+    val language: String = "",
+    val label: String = "",
+    val isDefault: Boolean = false
+)
+
 /** Direct playable media stream detected from sub-resource network requests inside the browser. */
 @Suppress("LongParameterList")
 data class BrowserDetectedStream(
@@ -14,13 +23,14 @@ data class BrowserDetectedStream(
     val referer: String = "",
     val origin: String = "",
     val cookie: String = "",
-    val isMasterPlaylist: Boolean = false
+    val isMasterPlaylist: Boolean = false,
+    val subtitles: List<BrowserDetectedSubtitle> = emptyList()
 ) {
     override fun toString(): String {
         val redactedCookie = if (cookie.isBlank()) "" else "<redacted>"
         return "BrowserDetectedStream(url=$url, mimeHint=$mimeHint, pageTitle=$pageTitle, " +
             "userAgent=$userAgent, referer=$referer, origin=$origin, cookie=$redactedCookie, " +
-            "isMasterPlaylist=$isMasterPlaylist)"
+            "isMasterPlaylist=$isMasterPlaylist, subtitles=${subtitles.size})"
     }
 }
 
@@ -226,5 +236,111 @@ object BrowserStreamDetector {
         pathLower.endsWith(".mp4") -> MP4_MIME
         pathLower.endsWith(".webm") -> WEBM_MIME
         else -> null
+    }
+}
+
+/** Pure JVM-testable external subtitle detector (`.vtt`, `.srt`, `.ttml`) for browser-to-MediaPlayer handoff. */
+object BrowserSubtitleDetector {
+    private const val VTT_MIME = "text/vtt"
+    private const val SRT_MIME = "application/x-subrip"
+    private const val TTML_MIME = "application/ttml+xml"
+    private const val MAX_URL_LENGTH = 4096
+    private const val MAX_DETECTED_SUBTITLES = 12
+    private val SUBTITLE_HINTS =
+        listOf(".vtt", "%2evtt", ".srt", "%2esrt", ".ttml", "%2ettml", ".dfxp")
+    private val VTT_MARKERS = listOf(".vtt", "%2evtt")
+    private val SRT_MARKERS = listOf(".srt", "%2esrt")
+    private val TTML_MARKERS = listOf(".ttml", "%2ettml", ".dfxp")
+
+    /** Fast pre-URI substring check for external subtitle files (`.vtt`, `.srt`, `.ttml`). */
+    fun hasCandidateHint(rawUrl: String?): Boolean {
+        val candidate = rawUrl?.takeIf { it.isNotBlank() } ?: return false
+        return SUBTITLE_HINTS.any { hint -> candidate.contains(hint, ignoreCase = true) }
+    }
+
+    /** Validates and normalizes an external subtitle URL discovered via `<track>` or network sniffing. */
+    @Suppress("LongParameterList")
+    fun detect(
+        rawUrl: String?,
+        mimeHint: String? = null,
+        language: String = "",
+        label: String = "",
+        isDefault: Boolean = false,
+        skipAdBlockCheck: Boolean = false
+    ): BrowserDetectedSubtitle? {
+        val candidate = rawUrl?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_URL_LENGTH }
+        val safeUrl = candidate?.let(BrowserUrlValidator::sanitizeUrl)
+        val uri = safeUrl?.let(::parseUriSafely)
+        val host = uri?.host
+        val pathLower = uri?.path.orEmpty().lowercase(Locale.ROOT)
+        val queryLower = uri?.rawQuery.orEmpty().lowercase(Locale.ROOT)
+        val resolvedMime = resolveMime(mimeHint, pathLower, queryLower)
+        val eligible =
+            safeUrl != null &&
+                !host.isNullOrBlank() &&
+                resolvedMime != null &&
+                (skipAdBlockCheck || !BrowserAdBlocker.isBlockedHost(host))
+        if (!eligible) {
+            return null
+        }
+        val cleanLang = language.trim().take(16)
+        val cleanLabel = label.trim().take(64).ifBlank { deriveLabel(cleanLang, pathLower) }
+        return BrowserDetectedSubtitle(
+            url = safeUrl!!,
+            mimeType = resolvedMime!!,
+            language = cleanLang,
+            label = cleanLabel,
+            isDefault = isDefault
+        )
+    }
+
+    /** Deduplicates [candidate] into [existing] by URL, upgrading blank metadata and capping total tracks. */
+    fun merge(
+        existing: List<BrowserDetectedSubtitle>,
+        candidate: BrowserDetectedSubtitle
+    ): List<BrowserDetectedSubtitle> {
+        val idx = existing.indexOfFirst { it.url == candidate.url }
+        return when {
+            idx >= 0 -> {
+                val prev = existing[idx]
+                val merged =
+                    prev.copy(
+                        language = prev.language.ifBlank { candidate.language },
+                        label = prev.label.ifBlank { candidate.label },
+                        isDefault = prev.isDefault || candidate.isDefault
+                    )
+                if (merged == prev) existing else existing.toMutableList().apply { this[idx] = merged }
+            }
+            existing.size >= MAX_DETECTED_SUBTITLES -> existing
+            else -> existing + candidate
+        }
+    }
+
+    private fun resolveMime(mimeHint: String?, pathLower: String, queryLower: String): String? {
+        val low = mimeHint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val combined = "$pathLower?$queryLower"
+        return when {
+            low == VTT_MIME || low.contains("vtt") -> VTT_MIME
+            low == SRT_MIME || low.contains("subrip") || low == "text/srt" -> SRT_MIME
+            low == TTML_MIME || low.contains("ttml") -> TTML_MIME
+            VTT_MARKERS.any { combined.contains(it) } -> VTT_MIME
+            SRT_MARKERS.any { combined.contains(it) } -> SRT_MIME
+            TTML_MARKERS.any { combined.contains(it) } -> TTML_MIME
+            else -> null
+        }
+    }
+
+    private fun deriveLabel(language: String, pathLower: String): String {
+        if (language.isNotBlank()) {
+            return language.uppercase(Locale.ROOT)
+        }
+        val fileName = pathLower.substringAfterLast('/').substringBeforeLast('.').trim()
+        return fileName.takeIf { it.length in 2..24 } ?: "WebVTT"
+    }
+
+    private fun parseUriSafely(safeUrl: String): URI? = try {
+        URI(safeUrl)
+    } catch (_: URISyntaxException) {
+        null
     }
 }

@@ -11,6 +11,15 @@ enum class MediaCategory {
     LOCAL_MEDIA
 }
 
+/** External sidecar subtitle track attached to a [MediaSourceItem] (e.g. WebVTT/SRT from browser handoff). */
+data class MediaSubtitleSource(
+    val uri: String,
+    val mimeType: String,
+    val language: String = "",
+    val label: String = "",
+    val isDefault: Boolean = false
+)
+
 /** Immutable media item descriptor with zero inline Bitmap payloads (INV-MP-01). */
 @Suppress("LongParameterList")
 data class MediaSourceItem(
@@ -27,7 +36,8 @@ data class MediaSourceItem(
     val origin: String = "",
     val clearKeyDrm: String = "",
     val cookie: String = "",
-    val mimeType: String = ""
+    val mimeType: String = "",
+    val externalSubtitles: List<MediaSubtitleSource> = emptyList()
 ) {
     override fun toString(): String {
         val redactedCookie = if (cookie.isBlank()) "" else "<redacted>"
